@@ -1214,7 +1214,7 @@ the category and generates a title from content).
   **Flag**                **Type**   **Description**
   ----------------------- ---------- ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
   `--category`            `string`   Category name (run `mx memory categories list` for valid names). Required unless `--type` is provided.
-  `-t, --title`           `string`   Entry title. Required unless `--type` is provided.
+  `-t, --title`           `string`   Entry title. Required unless `--type` is provided. Must not be blank or contain control characters.
   `--content`             `string`   Inline content. Conflicts with `--file`.
   `-f, --file`            `path`     Read content from a file. Also accepts `--content-file`.
   `--tags`                `string`   Comma-separated tags.
@@ -1594,7 +1594,7 @@ default; add `--semantic` to use vector embeddings.
 
   **Flag**       **Type**   **Description**
   -------------- ---------- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-  `--semantic`   `flag`     Use semantic (vector) search instead of keyword search.
+  `--semantic`   `flag`     Use semantic (vector) search instead of keyword search. Without `--limit`, looks at the 20 nearest entries (100 with `--tags`); a note on stderr says when that default was reached.
   `--activate`   `flag`     Activate all returned results: resets `last_activated` (decay clock) and increments `activation_count`. Marks results as intentionally consumed rather than just browsed.
 
 ### Examples
@@ -1697,7 +1697,7 @@ field. Content mutation modes are mutually exclusive.
 
   **Flag**                 **Type**   **Description**
   ------------------------ ---------- -------------------------------------------------------------------------------------
-  `-t, --title`            `string`   Update the title.
+  `-t, --title`            `string`   Update the title. Must not be blank or contain control characters.
   `--content`              `string`   Replace content entirely (inline).
   `-f, --file`             `path`     Replace content entirely from file.
   `--append-content`       `string`   Append text to end of existing content.

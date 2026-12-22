@@ -6,6 +6,29 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+### Fixed — failed relation reads are errors, not empty lists (#424)
+
+- A failed or undecodable read of an entry's tags, a session's facts or a
+  fact's session came back as "none". It is now reported.
+
+### Fixed — `memory export` writes to the stdout it was given
+
+- Without `-o`, `jsonl` and `csv` export reopened `/dev/stdout` by path. That
+  fails when the path cannot be opened (stdout is a socket) and truncates a
+  file opened with `>>`. A closed pipe now ends the export quietly.
+
+### Changed — `search --semantic` says when its default limit cut it off
+
+- Without `--limit` it looks at the 20 nearest entries (100 with `--tags`).
+  That is now documented, and a note on stderr says so when that default was
+  reached. stdout and `--json` are unchanged.
+
+### Fixed — blank and multi-line titles are rejected
+
+- `memory add`, `add-batch` and `update --title` accepted a blank title or one
+  with control characters. Blank titles in one category share an id, so each
+  write replaced the last. They are now errors; titles are not rewritten.
+
 ### Added — `mx doors dispatch`: doors reach dispatched subagents (doors P6, #492)
 
 - **New `mx doors dispatch`, the `PreToolUse(Agent)` entry point.** When a door

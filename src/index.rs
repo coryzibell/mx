@@ -184,9 +184,8 @@ fn get_unique_path(path: &Path) -> Result<std::path::PathBuf> {
 }
 
 /// Export database to JSONL
-pub fn export_jsonl(db: &dyn KnowledgeStore, path: &Path) -> Result<()> {
-    let file = File::create(path).with_context(|| format!("Failed to create {:?}", path))?;
-    let mut writer = BufWriter::new(file);
+pub fn export_jsonl(db: &dyn KnowledgeStore, out: impl Write) -> Result<()> {
+    let mut writer = BufWriter::new(out);
 
     // Export all categories dynamically
     // Respect MX_CURRENT_AGENT for private entry access
@@ -208,9 +207,8 @@ pub fn export_jsonl(db: &dyn KnowledgeStore, path: &Path) -> Result<()> {
 }
 
 /// Export database to CSV (metadata only, no body)
-pub fn export_csv(db: &dyn KnowledgeStore, path: &Path) -> Result<()> {
-    let file = File::create(path).with_context(|| format!("Failed to create {:?}", path))?;
-    let mut writer = BufWriter::new(file);
+pub fn export_csv(db: &dyn KnowledgeStore, out: impl Write) -> Result<()> {
+    let mut writer = BufWriter::new(out);
 
     // CSV header (v3 schema field names)
     writeln!(

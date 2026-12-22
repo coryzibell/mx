@@ -1281,6 +1281,8 @@ impl SurrealDatabase {
 
     async fn count_async(&self) -> Result<usize> {
         let mut response = with_db!(self, db, {
+            // Exact because there is no WHERE. SurrealDB 2.6 over-counts `count()`
+            // under some multi-condition WHEREs; see `count_by_category_async`.
             db.query("SELECT count() AS c FROM knowledge GROUP ALL")
                 .await
                 .context("Failed to count knowledge entries")

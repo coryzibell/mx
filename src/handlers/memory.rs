@@ -129,6 +129,50 @@ fn write_verification_ctx(
     }
 }
 
+/// A title is one non-blank line. Ids derive from it, so blank titles in a
+/// category would overwrite each other, and a newline breaks line-per-entry output.
+fn validate_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() {
+        bail!("title must not be blank");
+    }
+    if title.chars().any(char::is_control) {
+        bail!("title must not contain control characters: {title:?}");
+    }
+    Ok(())
+}
+
+/// Entries `search --semantic` asks for when `--limit` is not given.
+const SEMANTIC_DEFAULT_LIMIT: usize = 20;
+
+/// The stderr note for a semantic search that filled its default limit.
+/// `fetched` is what the database returned against `db_limit`, before the
+/// in-memory filters.
+fn semantic_limit_note(explicit: Option<usize>, fetched: usize, db_limit: usize) -> Option<String> {
+    (explicit.is_none() && fetched >= db_limit).then(|| {
+        format!(
+            "note: --semantic only looked at the {db_limit} nearest entries; \
+             there may be more results. Pass --limit <N> to ask for more."
+        )
+    })
+}
+
+fn create_export_file(path: &str) -> Result<std::fs::File> {
+    std::fs::File::create(path).with_context(|| format!("Failed to create {:?}", path))
+}
+
+/// A reader that stopped early (`| head`) is not a failed export.
+fn ignore_broken_pipe(result: Result<()>) -> Result<()> {
+    match result {
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 /// Write-boundary dedup decision (W447): either the content is fresh, or a
 /// same-(session, owner) entry with an equal `dedup_hash` already exists.
 enum DedupDecision {
@@ -350,10 +394,10 @@ enum DedupGate {
 /// category)` candidate group is loaded, then check title+body against it.
 /// This is the ONE place all three new-entry write funnels -- `add_one`'s
 /// standard path, the single-add `--type` fact path, and the batch inline
-/// fact path -- make the dedup decision (fix-round review, structural
-/// finding: the gate was hand-rolled at three call sites with drifting
-/// bypass-signal and fail-open/fail-closed behavior between them). A fourth
-/// funnel now has to edit this function to diverge, not just forget to
+/// fact path -- make the dedup decision. The gate was hand-rolled at all three
+/// with drifting bypass signals. All three dropped the write on a lookup error:
+/// the single adds by aborting the command, the batch by skipping the line. A
+/// fourth funnel now has to edit this function to diverge, not just forget to
 /// copy a change.
 ///
 /// `category` scopes the candidate group (PR #402 finding 1): identical
@@ -711,14 +755,18 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 // candidate-set level BEFORE the DB applies its own LIMIT
                 // (review fix), so it never thins an already-limited result
                 // set and needs no over-fetch multiplier of its own.
-                let requested_limit = filter.limit.unwrap_or(20);
+                let requested_limit = filter.limit.unwrap_or(SEMANTIC_DEFAULT_LIMIT);
                 let db_limit = if filter.tags.is_some() {
                     (requested_limit * 5).min(requested_limit + 200)
                 } else {
                     requested_limit
                 };
 
-                db.semantic_search(&query_embedding, &ctx, &db_filter, db_limit)?
+                let found = db.semantic_search(&query_embedding, &ctx, &db_filter, db_limit)?;
+                if let Some(note) = semantic_limit_note(filter.limit, found.len(), db_limit) {
+                    eprintln!("{note}");
+                }
+                found
             } else {
                 db.search(&query, &ctx, &db_filter)?
             };
@@ -1332,6 +1380,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
             // Standard memory add mode (no --type flag)
             let category = category.expect("category required when --type not provided");
             let title = title.expect("title required when --type not provided");
+            validate_title(&title)?;
 
             // Validate category against database
             if db.get_category(&category)?.is_none() {
@@ -1635,6 +1684,10 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 Some(agent) => store::AgentContext::for_agent(agent),
                 None => store::AgentContext::public_only(),
             };
+
+            if let Some(ref new_title) = title {
+                validate_title(new_title)?;
+            }
 
             // Fetch existing entry
             let mut entry = db
@@ -2905,6 +2958,11 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                         }
                     };
 
+                    if let Err(e) = validate_title(&title) {
+                        entry_errors.push((line_idx + 1, e.to_string()));
+                        continue;
+                    }
+
                     // Resolve body from 'content' or 'file'.
                     let body = if let Some(c) = str_field("content") {
                         c
@@ -3498,19 +3556,21 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 "jsonl" => {
                     // JSONL exports to file or stdout
                     if let Some(ref path) = output {
-                        export_jsonl(db.as_ref(), &std::path::PathBuf::from(path))?;
+                        export_jsonl(db.as_ref(), create_export_file(path)?)?;
                         println!("Exported to {}", path);
                     } else {
-                        export_jsonl(db.as_ref(), &std::path::PathBuf::from("/dev/stdout"))?;
+                        let out = std::io::stdout().lock();
+                        ignore_broken_pipe(export_jsonl(db.as_ref(), out))?;
                     }
                 }
                 "csv" => {
                     // CSV exports to file or stdout
                     if let Some(ref path) = output {
-                        export_csv(db.as_ref(), &std::path::PathBuf::from(path))?;
+                        export_csv(db.as_ref(), create_export_file(path)?)?;
                         println!("Exported to {}", path);
                     } else {
-                        export_csv(db.as_ref(), &std::path::PathBuf::from("/dev/stdout"))?;
+                        let out = std::io::stdout().lock();
+                        ignore_broken_pipe(export_csv(db.as_ref(), out))?;
                     }
                 }
                 _ => {
@@ -6022,5 +6082,25 @@ mod dedup_gate_tests {
             }
             WriteOutcome::Skipped { .. } => panic!("expected a written outcome, got Skipped"),
         }
+    }
+}
+
+#[cfg(test)]
+mod semantic_limit_note_tests {
+    use super::*;
+
+    #[test]
+    fn speaks_only_when_the_default_limit_filled() {
+        let note = semantic_limit_note(None, 20, 20).expect("default limit filled");
+        assert!(
+            note.contains("the 20 nearest") && note.contains("--limit"),
+            "{note}"
+        );
+        assert_eq!(semantic_limit_note(None, 19, 20), None);
+        assert_eq!(semantic_limit_note(Some(20), 20, 20), None);
+        // With --tags the database is over-fetched; only that cap can cut results.
+        assert_eq!(semantic_limit_note(None, 40, 100), None);
+        let note = semantic_limit_note(None, 100, 100).expect("over-fetch filled");
+        assert!(note.contains("the 100 nearest"), "{note}");
     }
 }

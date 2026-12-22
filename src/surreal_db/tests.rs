@@ -5515,3 +5515,36 @@ fn a_retry_after_a_half_written_step_replays_the_logged_guess() {
     assert!(loaded.completed_at.is_some());
     assert_eq!(db.query_json_for_test(WAKE_GUESS_SELECT).unwrap().len(), 2);
 }
+
+/// Issue #424: a failed read must be an error, not an empty relation.
+#[test]
+fn test_relation_reads_propagate_errors() {
+    let db = SurrealDatabase::open_in_memory().unwrap();
+    let run = |sql: &str| {
+        SurrealDatabase::runtime().block_on(async {
+            let mut response = with_db!(db, db, { db.query(sql).await.unwrap() });
+            let errors = response.take_errors();
+            assert!(errors.is_empty(), "{sql}: {errors:?}");
+        })
+    };
+
+    // `meta::id` of a numeric record id is a number, not the expected string.
+    run("RELATE knowledge:42->relates_to->knowledge:sess \
+         SET relationship_type = relationship_type:extracted_from");
+    run("RELATE knowledge:fact->relates_to->knowledge:7 \
+         SET relationship_type = relationship_type:extracted_from");
+    assert!(db.get_facts_for_session("kn-sess").is_err());
+    assert!(db.get_session_for_fact("kn-fact").is_err());
+
+    // A tag edge to a missing tag record makes `out.name` NONE.
+    run(
+        "CREATE knowledge:tea SET title = 'Tea order', content_hash = 'h', \
+         category = category:insight, source_type = source_type:manual, \
+         entry_type = entry_type:primary, updated_at = time::now()",
+    );
+    let ctx = crate::store::AgentContext::public_only();
+    assert!(db.get_knowledge("kn-tea", &ctx).unwrap().is_some());
+    run("RELATE knowledge:tea->tagged_with->tag:missing");
+    assert!(db.get_knowledge("kn-tea", &ctx).is_err(), "single get");
+    assert!(db.list_all(&ctx).is_err(), "hydrate");
+}
