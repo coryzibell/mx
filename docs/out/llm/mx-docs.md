@@ -2352,6 +2352,22 @@ mx memory auto-anchor --dry-run --detailed
 mx memory auto-anchor --fill
 ```
 
+``` bash
+# Never anchor to entries in these categories
+MX_ANCHOR_EXCLUDE_CATEGORIES=session mx memory auto-anchor
+```
+
+::: {.admonition .note}
+**NOTE:** **Excluding categories:** long digest-style entries (session
+summaries, for example) sit close to the average of the whole store, so
+they score as similar to nearly everything and collect a large share of
+anchors. Set `MX_ANCHOR_EXCLUDE_CATEGORIES` to a comma-separated list of
+category IDs and automatic anchoring, on write and in `auto-anchor`,
+never picks entries in those categories as new targets. Entries in them
+still get anchors of their own, and anchors that already point at them
+are kept or pruned by the same similarity thresholds as any other.
+:::
+
 ::: {.admonition .tip}
 **TIP:** A typical workflow: run `mx memory embed --all` to generate
 embeddings, then `mx memory auto-anchor --dry-run --detailed` to preview

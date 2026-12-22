@@ -5515,3 +5515,37 @@ fn a_retry_after_a_half_written_step_replays_the_logged_guess() {
     assert!(loaded.completed_at.is_some());
     assert_eq!(db.query_json_for_test(WAKE_GUESS_SELECT).unwrap().len(), 2);
 }
+
+/// The exclusion has to apply before the LIMIT: with one slot, a higher-scoring
+/// excluded row must not take it.
+#[test]
+#[serial_test::serial]
+fn anchor_candidates_exclude_categories_before_the_limit() {
+    use crate::knowledge::KnowledgeEntry;
+    use crate::store::AgentContext;
+
+    let db = SurrealDatabase::open_in_memory().unwrap();
+    for (id, category, embedding) in [
+        ("kn-aaaa0001", "session", [1.0_f32, 0.0]),
+        ("kn-aaaa0002", "pattern", [0.8, 0.6]),
+    ] {
+        let entry: KnowledgeEntry = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "category_id": category,
+            "title": id,
+            "embedding": embedding,
+            "updated_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        db.upsert_knowledge(&entry).unwrap();
+    }
+
+    // SAFETY: process env mutation, serialized by #[serial]; no other test
+    // uses this variable.
+    unsafe { std::env::set_var("MX_ANCHOR_EXCLUDE_CATEGORIES", "session") };
+    let found = db.semantic_search_entries_scored(&[1.0, 0.0], &AgentContext::public_only(), 1);
+    unsafe { std::env::remove_var("MX_ANCHOR_EXCLUDE_CATEGORIES") };
+
+    let ids: Vec<String> = found.unwrap().into_iter().map(|(e, _)| e.id).collect();
+    assert_eq!(ids, ["kn-aaaa0002"]);
+}

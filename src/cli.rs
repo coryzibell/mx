@@ -1021,6 +1021,9 @@ pub enum MemoryCommands {
     ///
     /// Use --fill to only process entries that have zero existing anchors,
     /// filling the gaps without touching already-anchored entries.
+    ///
+    /// Set MX_ANCHOR_EXCLUDE_CATEGORIES to a comma-separated list of category
+    /// IDs that are never picked as new anchor targets.
     AutoAnchor {
         /// Entry ID to process (omit to process all entries with embeddings)
         id: Option<String>,

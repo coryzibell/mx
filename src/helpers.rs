@@ -540,6 +540,18 @@ pub(crate) fn write_embed_enabled(no_embed: bool) -> bool {
     !no_embed && !skip_via_env
 }
 
+/// Categories that auto-anchoring never picks as anchor targets, from the
+/// comma-separated `MX_ANCHOR_EXCLUDE_CATEGORIES`. Empty when unset.
+pub(crate) fn anchor_excluded_categories() -> Vec<String> {
+    std::env::var("MX_ANCHOR_EXCLUDE_CATEGORIES")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// Auto-anchor a knowledge entry after add/update
 ///
 /// This silently finds similar entries and adds anchors for a single entry.

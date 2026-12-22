@@ -1395,6 +1395,9 @@ impl SurrealDatabase {
     /// looping in Rust. Anchoring therefore keeps strict entry-level-mean
     /// semantics (no chunk-level matching leaks into anchor selection).
     ///
+    /// Categories named in `MX_ANCHOR_EXCLUDE_CATEGORIES` are filtered out
+    /// before the LIMIT, so they never use up candidate slots.
+    ///
     /// Returns `(entry, score)` pairs ordered by descending cosine similarity.
     pub fn semantic_search_entries_scored(
         &self,
@@ -1426,14 +1429,21 @@ impl SurrealDatabase {
         // Single-phase: score every embedded knowledge row on its entry-level
         // vector, bounded to the top `limit` by score. Params are bound, never
         // interpolated.
+        let excluded = crate::helpers::anchor_excluded_categories();
+        let category_clause = if excluded.is_empty() {
+            ""
+        } else {
+            "AND meta::id(category) NOT IN $excluded"
+        };
         let sql = format!(
             "SELECT {}, vector::similarity::cosine(embedding, $query_vec) AS score
             FROM knowledge
-            WHERE embedding IS NOT NONE AND array::len(embedding) = $dim {}
+            WHERE embedding IS NOT NONE AND array::len(embedding) = $dim {} {}
             ORDER BY score DESC
             LIMIT $limit",
             Self::knowledge_select_fields(),
             visibility_clause,
+            category_clause,
         );
 
         let mut response = with_db!(self, db, {
@@ -1441,7 +1451,8 @@ impl SurrealDatabase {
                 .query(&sql)
                 .bind(("query_vec", query_embedding.to_vec()))
                 .bind(("dim", query_dim))
-                .bind(("limit", limit));
+                .bind(("limit", limit))
+                .bind(("excluded", excluded.clone()));
             if let Some(agent) = current_agent.clone() {
                 query_builder = query_builder.bind(("current_agent", agent));
             }

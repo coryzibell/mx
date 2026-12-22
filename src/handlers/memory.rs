@@ -3302,6 +3302,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
             let mut total_pruned = 0;
             let mut total_skipped = 0;
             let entries_count = entries.len();
+            let excluded = crate::helpers::anchor_excluded_categories();
 
             for entry in entries {
                 // In fill mode, skip entries that already have anchors
@@ -3340,6 +3341,11 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                             stale_anchors.push(candidate.id.clone());
                         }
                         continue; // don't consider existing anchors as new candidates
+                    }
+
+                    // Checked after staleness so existing anchors are judged as usual.
+                    if excluded.contains(&candidate.category_id) {
+                        continue;
                     }
 
                     // Privacy check

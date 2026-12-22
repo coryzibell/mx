@@ -253,6 +253,7 @@ defaults in #link("paths.html#env-surreal")[filesystem layout → SurrealDB conn
   columns: (auto, auto, auto, 1fr),
   [*Variable*], [*Type*], [*Default*], [*Description*],
   [`MX_HOME`], [path], [`~/.mx/`], [Root directory for all mx data. Override to move the whole tree.],
+  [`MX_ANCHOR_EXCLUDE_CATEGORIES`], [list], [—], [Comma-separated category IDs that automatic anchoring never picks as anchor targets, on write and in `mx memory auto-anchor`. Existing anchors are not affected by it.],
   [`MX_CURRENT_AGENT`], [string], [—], [Active agent identifier. Used as default `source_agent` on writes and to scope private entry visibility.],
   [`MX_SKIP_SCHEMA`], [bool], [`false`], [Skip automatic schema application on connection. Use `mx migrate` to apply the schema explicitly when set.],
   [`MX_SKIP_WRITE_ANCHOR`], [bool], [`false`], [Skip synchronous `auto-anchor` on every write. Equivalent to passing `--no-auto-anchor` globally. Useful when a nightly `mx memory auto-anchor` handles anchoring in batch.],

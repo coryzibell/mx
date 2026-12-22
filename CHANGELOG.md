@@ -59,6 +59,15 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 }
 ```
 
+### Added — `MX_ANCHOR_EXCLUDE_CATEGORIES`: categories never anchored to
+
+- **Opt-in, unset by default.** A comma-separated list of category IDs that
+  auto-anchoring never picks as new targets, on the write path and in
+  `mx memory auto-anchor`. The exclusion is applied inside the candidate query,
+  before its limit, so excluded rows don't use up slots.
+- Entries in an excluded category still get anchors of their own. Existing
+  anchors are not pruned or migrated because of the setting.
+
 ### Changed — `mx doors` people map, `agent:` readers, pre-burn, `--expires` (doors P3, #489)
 
 - **Behaviour change (D3): an unmapped Matrix sender no longer opens house
