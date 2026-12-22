@@ -129,6 +129,18 @@ fn write_verification_ctx(
     }
 }
 
+/// A title is one non-blank line. Ids derive from it, so blank titles in a
+/// category would overwrite each other, and a newline breaks line-per-entry output.
+fn validate_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() {
+        bail!("title must not be blank");
+    }
+    if title.chars().any(char::is_control) {
+        bail!("title must not contain control characters: {title:?}");
+    }
+    Ok(())
+}
+
 /// Write-boundary dedup decision (W447): either the content is fresh, or a
 /// same-(session, owner) entry with an equal `dedup_hash` already exists.
 enum DedupDecision {
@@ -1332,6 +1344,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
             // Standard memory add mode (no --type flag)
             let category = category.expect("category required when --type not provided");
             let title = title.expect("title required when --type not provided");
+            validate_title(&title)?;
 
             // Validate category against database
             if db.get_category(&category)?.is_none() {
@@ -1635,6 +1648,10 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 Some(agent) => store::AgentContext::for_agent(agent),
                 None => store::AgentContext::public_only(),
             };
+
+            if let Some(ref new_title) = title {
+                validate_title(new_title)?;
+            }
 
             // Fetch existing entry
             let mut entry = db
@@ -2904,6 +2921,11 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                             continue;
                         }
                     };
+
+                    if let Err(e) = validate_title(&title) {
+                        entry_errors.push((line_idx + 1, e.to_string()));
+                        continue;
+                    }
 
                     // Resolve body from 'content' or 'file'.
                     let body = if let Some(c) = str_field("content") {

@@ -6,6 +6,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+### Fixed — blank and multi-line titles are rejected
+
+- `memory add`, `add-batch` and `update --title` accepted a blank title or one
+  with control characters. Blank titles in one category share an id, so each
+  write replaced the last. They are now errors; titles are not rewritten.
+
 ### Added — `mx doors dispatch`: doors reach dispatched subagents (doors P6, #492)
 
 - **New `mx doors dispatch`, the `PreToolUse(Agent)` entry point.** When a door

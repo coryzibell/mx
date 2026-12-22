@@ -51,7 +51,7 @@ explicitly apply the schema (it ignores `MX_SKIP_SCHEMA`).]
   and generates a title from content).],
   flags: (
     ([`--category`],   [`string`], [Category name (run `mx memory categories list` for valid names). Required unless `--type` is provided.]),
-    ([`-t, --title`],  [`string`], [Entry title. Required unless `--type` is provided.]),
+    ([`-t, --title`],  [`string`], [Entry title. Required unless `--type` is provided. Must not be blank or contain control characters.]),
     ([`--content`],    [`string`], [Inline content. Conflicts with `--file`.]),
     ([`-f, --file`],   [`path`],   [Read content from a file. Also accepts `--content-file`.]),
     ([`--tags`],       [`string`], [Comma-separated tags.]),
@@ -415,7 +415,7 @@ engagement. Use `--activate` when you are intentionally consuming the results
   prepending, find-and-replace, and modifying any metadata field. Content
   mutation modes are mutually exclusive.],
   flags: (
-    ([`-t, --title`],     [`string`], [Update the title.]),
+    ([`-t, --title`],     [`string`], [Update the title. Must not be blank or contain control characters.]),
     ([`--content`],       [`string`], [Replace content entirely (inline).]),
     ([`-f, --file`],      [`path`],   [Replace content entirely from file.]),
     ([`--append-content`], [`string`], [Append text to end of existing content.]),

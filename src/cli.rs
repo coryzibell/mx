@@ -550,7 +550,8 @@ pub enum MemoryCommands {
         #[arg(long, required_unless_present = "type")]
         category: Option<String>,
 
-        /// Entry title (auto-generated from content when --type is provided)
+        /// Entry title (auto-generated from content when --type is provided).
+        /// Must not be blank or contain control characters
         #[arg(short, long, required_unless_present = "type")]
         title: Option<String>,
 
@@ -693,7 +694,7 @@ pub enum MemoryCommands {
         /// Entry ID to update
         id: String,
 
-        /// Update title
+        /// Update title (must not be blank or contain control characters)
         #[arg(short, long)]
         title: Option<String>,
 
