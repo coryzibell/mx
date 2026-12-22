@@ -198,7 +198,9 @@ impl SurrealDatabase {
             .context("Failed to query facts for session")
         })?;
 
-        let fact_ids: Vec<String> = response.take(0).unwrap_or_default();
+        let fact_ids: Vec<String> = response
+            .take(0)
+            .context("Failed to deserialize facts for session")?;
         let facts_with_prefix: Vec<String> = fact_ids
             .into_iter()
             .map(|id| format!("kn-{}", id))
@@ -226,7 +228,9 @@ impl SurrealDatabase {
             .context("Failed to query session for fact")
         })?;
 
-        let session_ids: Vec<String> = response.take(0).unwrap_or_default();
+        let session_ids: Vec<String> = response
+            .take(0)
+            .context("Failed to deserialize session for fact")?;
 
         Ok(session_ids.first().map(|id| format!("kn-{}", id)))
     }
@@ -251,7 +255,9 @@ impl SurrealDatabase {
                 .context("Failed to query tags")
         })?;
 
-        let tags: Vec<String> = tags_response.take(0).unwrap_or_default();
+        let tags: Vec<String> = tags_response
+            .take(0)
+            .context("Failed to deserialize tags")?;
         Ok(tags)
     }
 

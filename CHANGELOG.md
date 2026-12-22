@@ -6,6 +6,11 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+### Fixed — failed relation reads are errors, not empty lists (#424)
+
+- A failed or undecodable read of an entry's tags, a session's facts or a
+  fact's session came back as "none". It is now reported.
+
 ### Fixed — `memory export` writes to the stdout it was given
 
 - Without `-o`, `jsonl` and `csv` export reopened `/dev/stdout` by path. That

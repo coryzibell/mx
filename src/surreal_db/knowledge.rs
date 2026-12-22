@@ -1521,7 +1521,9 @@ impl SurrealDatabase {
                 .await
                 .context("Failed to query tags")
         })?;
-        let tags: Vec<String> = tags_response.take(0).unwrap_or_default();
+        let tags: Vec<String> = tags_response
+            .take(0)
+            .context("Failed to deserialize tags")?;
 
         // Fetch applicability
         let mut app_response = with_db!(self, db, {
