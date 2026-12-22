@@ -374,7 +374,7 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 /// Auto-embed a knowledge entry using a pre-constructed provider and tokenizer.
 ///
 /// This is the core embedding implementation. It accepts an already-constructed
-/// `TractProvider` and tokenizer so a batch caller can hoist model construction
+/// provider and tokenizer so a batch caller can hoist model construction
 /// ONCE above a loop and amortize the ~435 MB cold-load across N entries.
 ///
 /// For short entries (<=400 tokens): stores a single embedding on the entry.
@@ -384,11 +384,10 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 pub(crate) fn auto_embed_with(
     entry_id: &str,
     db: &dyn store::KnowledgeStore,
-    provider: &crate::embeddings::TractProvider,
+    provider: &dyn crate::embeddings::EmbeddingProvider,
     chunking_tokenizer: &tokenizers::Tokenizer,
 ) -> Result<()> {
     use crate::chunking::{ChunkConfig, chunk_text};
-    use crate::embeddings::EmbeddingProvider;
 
     let ctx = match std::env::var("MX_CURRENT_AGENT") {
         Ok(agent) if !agent.is_empty() => store::AgentContext::for_agent(agent),
@@ -777,6 +776,7 @@ mod auto_anchor_tests {
     use crate::knowledge::KnowledgeEntry;
     use crate::store::{AgentContext, KnowledgeStore};
     use serial_test::serial;
+    use std::cell::RefCell;
 
     /// A unit vector whose cosine similarity with the reference query vector
     /// `unit_query()` is exactly `cos` (within f32 precision). Built as
@@ -1243,24 +1243,42 @@ mod auto_anchor_tests {
     /// early return, i.e. on an entry that IS embedded. Every other method
     /// is a real pass-through. Mirrors `handlers::memory::FailingStore`
     /// (same shape, different failing method).
-    struct FailingScoredStore {
+    ///
+    /// It can also run one write by "someone else" right after the first `get`,
+    /// which is the gap between a function's read and its write.
+    struct HookedStore {
         inner: Box<dyn KnowledgeStore>,
+        fail_scored: bool,
+        after_get: RefCell<Option<Edit>>,
     }
 
-    impl FailingScoredStore {
+    type Edit = Box<dyn FnOnce(&dyn KnowledgeStore)>;
+
+    impl HookedStore {
         fn new() -> Self {
             Self {
                 inner: Box::new(SurrealDatabase::open_in_memory().unwrap()),
+                fail_scored: false,
+                after_get: RefCell::new(None),
             }
+        }
+
+        fn after_next_get(&self, edit: impl FnOnce(&dyn KnowledgeStore) + 'static) {
+            *self.after_get.borrow_mut() = Some(Box::new(edit));
         }
     }
 
-    impl KnowledgeStore for FailingScoredStore {
+    impl KnowledgeStore for HookedStore {
         fn upsert_knowledge(&self, entry: &KnowledgeEntry) -> Result<()> {
             self.inner.upsert_knowledge(entry)
         }
         fn get(&self, id: &str, ctx: &AgentContext) -> Result<Option<KnowledgeEntry>> {
-            self.inner.get(id, ctx)
+            let read = self.inner.get(id, ctx);
+            let edit = self.after_get.borrow_mut().take();
+            if let Some(edit) = edit {
+                edit(self.inner.as_ref());
+            }
+            read
         }
         fn delete(&self, id: &str, ctx: &AgentContext) -> Result<bool> {
             self.inner.delete(id, ctx)
@@ -1295,11 +1313,16 @@ mod auto_anchor_tests {
         }
         fn semantic_search_entries_scored(
             &self,
-            _query_embedding: &[f32],
-            _ctx: &AgentContext,
-            _limit: usize,
+            query_embedding: &[f32],
+            ctx: &AgentContext,
+            limit: usize,
         ) -> Result<Vec<(KnowledgeEntry, f32)>> {
-            anyhow::bail!("simulated transient candidate-fetch failure")
+            if self.fail_scored {
+                anyhow::bail!("simulated transient candidate-fetch failure")
+            } else {
+                self.inner
+                    .semantic_search_entries_scored(query_embedding, ctx, limit)
+            }
         }
         fn list_by_category(
             &self,
@@ -1608,7 +1631,10 @@ mod auto_anchor_tests {
         // `anchor_deferred` in the write outcome instead of the failure
         // silently vanishing.
         clear_agent_env();
-        let db = FailingScoredStore::new();
+        let db = HookedStore {
+            fail_scored: true,
+            ..HookedStore::new()
+        };
         let target = entry_with_embedding("kn-embedded", unit_query(), "public", None, vec![]);
         db.upsert_knowledge(&target).unwrap();
 
@@ -2037,6 +2063,265 @@ mod auto_anchor_tests {
         assert!(
             !embed_gate_with_env(Some("0"), true),
             "--no-embed must skip embedding even when env flag would allow it"
+        );
+    }
+
+    // ---- edits that land between a read and the write that follows it ------
+
+    fn read(db: &dyn KnowledgeStore, id: &str) -> KnowledgeEntry {
+        db.get(id, &AgentContext::for_agent("alice"))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn change(db: &dyn KnowledgeStore, id: &str, f: impl FnOnce(&mut KnowledgeEntry)) {
+        let mut entry = read(db, id);
+        f(&mut entry);
+        db.upsert_knowledge(&entry).unwrap();
+    }
+
+    fn unembedded(id: &str, body: &str) -> KnowledgeEntry {
+        let mut entry = entry_with_embedding(id, vec![], "public", Some("alice"), vec![]);
+        entry.title = "Tea order".to_string();
+        entry.body = Some(body.to_string());
+        entry.tags = vec!["kitchen".to_string()];
+        entry.embedding = None;
+        entry.embedding_model = None;
+        entry.embedded_at = None;
+        entry
+    }
+
+    fn long_body() -> String {
+        "Two tins of green tea and one of black. ".repeat(120)
+    }
+
+    fn chunk_rows(db: &dyn KnowledgeStore, id: &str) -> usize {
+        db.semantic_search_chunks(&vec![1.0; 768], 1000)
+            .unwrap()
+            .iter()
+            .filter(|(entry_id, _)| entry_id == id)
+            .count()
+    }
+
+    /// Stands in for the model: same shape of output, no inference.
+    struct FakeEmbedder;
+
+    impl crate::embeddings::EmbeddingProvider for FakeEmbedder {
+        fn embed(&self, _text: &str) -> Result<Vec<f32>> {
+            Ok(vec![1.0; 768])
+        }
+        fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            texts.iter().map(|t| self.embed(t)).collect()
+        }
+        fn dimensions(&self) -> usize {
+            768
+        }
+        fn model_id(&self) -> &str {
+            "fake"
+        }
+    }
+
+    fn embed(db: &dyn KnowledgeStore, id: &str) {
+        let tokenizer = crate::embeddings::load_tokenizer().unwrap();
+        auto_embed_with(id, db, &FakeEmbedder, &tokenizer).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn embed_stores_vector_and_chunks() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        for (id, body) in [
+            ("kn-short", "Green tea.".to_string()),
+            ("kn-long", long_body()),
+        ] {
+            db.upsert_knowledge(&unembedded(id, &body)).unwrap();
+            embed(&db, id);
+
+            let after = read(&db, id);
+            assert!(after.embedding.is_some(), "{id}");
+            assert!(after.embedded_at.is_some(), "{id}");
+            assert_eq!(after.tags, vec!["kitchen"], "{id}");
+            assert_eq!(chunk_rows(&db, id), after.chunk_count as usize, "{id}");
+        }
+        assert!(read(&db, "kn-long").chunk_count > 1);
+    }
+
+    #[test]
+    #[serial]
+    fn edit_outside_the_embedded_text_survives_embed() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        db.upsert_knowledge(&unembedded("kn-aaaa0001", "Green tea."))
+            .unwrap();
+        db.after_next_get(|db| {
+            change(db, "kn-aaaa0001", |e| {
+                e.visibility = "private".to_string();
+                e.resonance = 9;
+            })
+        });
+
+        embed(&db, "kn-aaaa0001");
+
+        let after = read(&db, "kn-aaaa0001");
+        assert_eq!(after.visibility, "private");
+        assert_eq!(after.resonance, 9);
+        assert!(after.embedding.is_some(), "the text did not change");
+    }
+
+    #[test]
+    #[serial]
+    fn edit_to_the_embedded_text_survives_and_no_vector_is_stored() {
+        clear_agent_env();
+        let edits: [(&str, fn(&mut KnowledgeEntry)); 4] = [
+            ("title", |e| e.title = "Coffee order".to_string()),
+            ("summary", |e| e.summary = Some("Tea, weekly".to_string())),
+            ("body", |e| e.body = Some("Black tea.".to_string())),
+            ("tags", |e| e.tags.push("weekly".to_string())),
+        ];
+        for (what, edit) in edits {
+            let db = HookedStore::new();
+            db.upsert_knowledge(&unembedded("kn-aaaa0001", "Green tea."))
+                .unwrap();
+            db.after_next_get(move |db| change(db, "kn-aaaa0001", edit));
+
+            embed(&db, "kn-aaaa0001");
+
+            let after = read(&db, "kn-aaaa0001");
+            let mut expected = unembedded("kn-aaaa0001", "Green tea.");
+            edit(&mut expected);
+            let mut tags = after.tags.clone();
+            tags.sort();
+            assert_eq!(
+                (after.title, after.summary, after.body, tags),
+                (
+                    expected.title,
+                    expected.summary,
+                    expected.body,
+                    expected.tags
+                ),
+                "{what}: the edit must survive"
+            );
+            assert!(after.embedding.is_none(), "{what}: stale vector stored");
+            assert!(after.embedded_at.is_none(), "{what}: marked embedded");
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn edit_during_long_embed_writes_no_chunks() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        db.upsert_knowledge(&unembedded("kn-aaaa0001", &long_body()))
+            .unwrap();
+        db.after_next_get(|db| {
+            change(db, "kn-aaaa0001", |e| {
+                e.body = Some("Black tea.".to_string())
+            })
+        });
+
+        embed(&db, "kn-aaaa0001");
+
+        let after = read(&db, "kn-aaaa0001");
+        assert_eq!(after.body.as_deref(), Some("Black tea."));
+        assert!(after.embedding.is_none());
+        assert_eq!(after.chunk_count, 0);
+        assert_eq!(chunk_rows(&db, "kn-aaaa0001"), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn delete_during_embed_is_not_undone() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        db.upsert_knowledge(&unembedded("kn-aaaa0001", &long_body()))
+            .unwrap();
+        db.after_next_get(|db| {
+            db.delete("kn-aaaa0001", &AgentContext::for_agent("alice"))
+                .unwrap();
+        });
+
+        embed(&db, "kn-aaaa0001");
+
+        assert!(
+            db.get("kn-aaaa0001", &AgentContext::for_agent("alice"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(chunk_rows(&db, "kn-aaaa0001"), 0);
+    }
+
+    /// A target with one stale anchor and one good one, plus a neighbour that
+    /// `auto_anchor` will pick up.
+    fn anchor_fixture() -> HookedStore {
+        let db = HookedStore::new();
+        let owned = |id: &str, cos: f32, anchors: Vec<String>| {
+            entry_with_embedding(id, unit_vec(cos), "public", Some("alice"), anchors)
+        };
+        for entry in [
+            owned(
+                "kn-target",
+                1.0,
+                vec!["kn-keep".to_string(), "kn-stale".to_string()],
+            ),
+            owned("kn-keep", 0.80, vec![]),
+            owned("kn-stale", 0.10, vec![]),
+            owned("kn-new", 0.85, vec![]),
+            owned("kn-manual", 0.20, vec![]),
+        ] {
+            db.upsert_knowledge(&entry).unwrap();
+        }
+        db
+    }
+
+    #[test]
+    #[serial]
+    fn edits_during_anchor_scan_survive() {
+        clear_agent_env();
+        let db = anchor_fixture();
+        db.after_next_get(|db| {
+            change(db, "kn-target", |e| {
+                e.body = Some("Black tea.".to_string());
+                e.anchors = vec!["kn-stale".to_string(), "kn-manual".to_string()];
+            })
+        });
+
+        auto_anchor("kn-target", &db, None).unwrap();
+
+        // kn-manual was added and kn-keep removed by the other writer;
+        // kn-new is auto_anchor's addition and kn-stale its prune.
+        assert_eq!(anchors_of(&db, "kn-target"), vec!["kn-manual", "kn-new"]);
+        assert_eq!(read(&db, "kn-target").body.as_deref(), Some("Black tea."));
+    }
+
+    #[test]
+    #[serial]
+    fn entry_made_private_during_anchor_scan_stays_private() {
+        clear_agent_env();
+        let db = anchor_fixture();
+        db.after_next_get(|db| change(db, "kn-target", |e| e.visibility = "private".to_string()));
+
+        auto_anchor("kn-target", &db, None).unwrap();
+
+        assert_eq!(read(&db, "kn-target").visibility, "private");
+    }
+
+    #[test]
+    #[serial]
+    fn delete_during_anchor_scan_is_not_undone() {
+        clear_agent_env();
+        let db = anchor_fixture();
+        db.after_next_get(|db| {
+            db.delete("kn-target", &AgentContext::for_agent("alice"))
+                .unwrap();
+        });
+
+        auto_anchor("kn-target", &db, None).unwrap();
+
+        assert!(
+            db.get("kn-target", &AgentContext::for_agent("alice"))
+                .unwrap()
+                .is_none()
         );
     }
 }
