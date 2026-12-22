@@ -156,6 +156,23 @@ fn semantic_limit_note(explicit: Option<usize>, fetched: usize, db_limit: usize)
     })
 }
 
+fn create_export_file(path: &str) -> Result<std::fs::File> {
+    std::fs::File::create(path).with_context(|| format!("Failed to create {:?}", path))
+}
+
+/// A reader that stopped early (`| head`) is not a failed export.
+fn ignore_broken_pipe(result: Result<()>) -> Result<()> {
+    match result {
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 /// Write-boundary dedup decision (W447): either the content is fresh, or a
 /// same-(session, owner) entry with an equal `dedup_hash` already exists.
 enum DedupDecision {
@@ -3539,19 +3556,21 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 "jsonl" => {
                     // JSONL exports to file or stdout
                     if let Some(ref path) = output {
-                        export_jsonl(db.as_ref(), &std::path::PathBuf::from(path))?;
+                        export_jsonl(db.as_ref(), create_export_file(path)?)?;
                         println!("Exported to {}", path);
                     } else {
-                        export_jsonl(db.as_ref(), &std::path::PathBuf::from("/dev/stdout"))?;
+                        let out = std::io::stdout().lock();
+                        ignore_broken_pipe(export_jsonl(db.as_ref(), out))?;
                     }
                 }
                 "csv" => {
                     // CSV exports to file or stdout
                     if let Some(ref path) = output {
-                        export_csv(db.as_ref(), &std::path::PathBuf::from(path))?;
+                        export_csv(db.as_ref(), create_export_file(path)?)?;
                         println!("Exported to {}", path);
                     } else {
-                        export_csv(db.as_ref(), &std::path::PathBuf::from("/dev/stdout"))?;
+                        let out = std::io::stdout().lock();
+                        ignore_broken_pipe(export_csv(db.as_ref(), out))?;
                     }
                 }
                 _ => {

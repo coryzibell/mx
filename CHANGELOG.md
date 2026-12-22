@@ -6,6 +6,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+### Fixed — `memory export` writes to the stdout it was given
+
+- Without `-o`, `jsonl` and `csv` export reopened `/dev/stdout` by path. That
+  fails when the path cannot be opened (stdout is a socket) and truncates a
+  file opened with `>>`. A closed pipe now ends the export quietly.
+
 ### Changed — `search --semantic` says when its default limit cut it off
 
 - Without `--limit` it returns at most 20 results. That is now documented, and
