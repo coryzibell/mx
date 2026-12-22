@@ -190,7 +190,7 @@ fn is_retryable_conflict(err: &surrealdb::Error) -> bool {
 /// Backoff before the next schema-application retry. Capped exponential growth
 /// (`~20ms · 2^(attempt-1)`, ceilinged at 320ms) plus jitter, so that processes
 /// retrying in lockstep desynchronize instead of colliding again on the same
-/// tick. Only ever runs on a contended init, never on the happy path.
+/// tick. Only ever runs on contention, never on the happy path.
 ///
 /// The jitter seed folds in `process::id()` alongside the wall clock: on a
 /// coarse-resolution clock, lockstep peers on the same attempt would otherwise
@@ -205,6 +205,36 @@ fn schema_retry_backoff(attempt: u32) -> std::time::Duration {
         .unwrap_or(0);
     let jitter_ms = (clock_nanos ^ u64::from(std::process::id())) % 40;
     std::time::Duration::from_millis(base_ms + jitter_ms)
+}
+
+/// Run a write until it stops hitting a retryable transaction conflict, or the
+/// attempts run out. A conflicted transaction wrote nothing, so it is safe to
+/// run again. The returned response has no statement errors.
+pub(super) async fn retrying_conflicts<F, Fut>(
+    what: &str,
+    mut run: F,
+) -> anyhow::Result<surrealdb::Response>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<surrealdb::Response>>,
+{
+    const MAX_ATTEMPTS: u32 = 8;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let mut response = run().await?;
+        let errors = response.take_errors();
+        if errors.is_empty() {
+            return Ok(response);
+        }
+        // A failed transaction reports on every statement, only some of which
+        // name the conflict.
+        if attempt < MAX_ATTEMPTS && errors.values().any(is_retryable_conflict) {
+            tokio::time::sleep(schema_retry_backoff(attempt)).await;
+            continue;
+        }
+        return Err(anyhow::anyhow!("{what}: {errors:?}"));
+    }
 }
 
 /// Normalize datetime string to RFC3339 format for SurrealDB

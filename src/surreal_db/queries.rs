@@ -7,7 +7,7 @@ use surrealdb::sql::Thing;
 use crate::knowledge::KnowledgeEntry;
 use crate::store::WAKE_EXCLUDED_TAGS;
 
-use super::connection::normalize_datetime;
+use super::connection::{normalize_datetime, retrying_conflicts};
 use super::{SurrealConnection, SurrealDatabase};
 
 /// The first excluded tag this entry carries, by EXACT match. Prefix matching
@@ -780,26 +780,24 @@ impl SurrealDatabase {
             RETURN array::len($hit) > 0;
             COMMIT TRANSACTION;";
 
-        let mut response = with_db!(self, db, {
-            db.query(sql)
-                .bind(("id", id_part.to_string()))
-                .bind(("entry_id", source.id.clone()))
-                .bind(("embedding", embedding.to_vec()))
-                .bind(("model", model_id.to_string()))
-                .bind(("chunk_count", chunks.len() as i64))
-                .bind(("chunks", chunk_rows))
-                .bind(("title", source.title.clone()))
-                .bind(("summary", source.summary.clone()))
-                .bind(("body", source.body.clone()))
-                .bind(("tags", source.tags.clone()))
-                .await
-                .context("Failed to store embedding")
-        })?;
-
-        let errors = response.take_errors();
-        if !errors.is_empty() {
-            return Err(anyhow::anyhow!("Failed to store embedding: {:?}", errors));
-        }
+        let mut response = retrying_conflicts("Failed to store embedding", || async {
+            with_db!(self, db, {
+                db.query(sql)
+                    .bind(("id", id_part.to_string()))
+                    .bind(("entry_id", source.id.clone()))
+                    .bind(("embedding", embedding.to_vec()))
+                    .bind(("model", model_id.to_string()))
+                    .bind(("chunk_count", chunks.len() as i64))
+                    .bind(("chunks", chunk_rows.clone()))
+                    .bind(("title", source.title.clone()))
+                    .bind(("summary", source.summary.clone()))
+                    .bind(("body", source.body.clone()))
+                    .bind(("tags", source.tags.clone()))
+                    .await
+                    .context("Failed to store embedding")
+            })
+        })
+        .await?;
 
         let last = response.num_statements().saturating_sub(1);
         let stored: Option<bool> = response.take(last)?;
@@ -833,21 +831,19 @@ impl SurrealDatabase {
             WHERE visibility = $visibility AND owner = $owner
             RETURN VALUE meta::id(id)";
 
-        let mut response = with_db!(self, db, {
-            db.query(sql)
-                .bind(("id", id_part.to_string()))
-                .bind(("add", add.to_vec()))
-                .bind(("remove", remove.to_vec()))
-                .bind(("visibility", source.visibility.clone()))
-                .bind(("owner", source.owner.clone()))
-                .await
-                .context("Failed to update anchors")
-        })?;
-
-        let errors = response.take_errors();
-        if !errors.is_empty() {
-            return Err(anyhow::anyhow!("Failed to update anchors: {:?}", errors));
-        }
+        let mut response = retrying_conflicts("Failed to update anchors", || async {
+            with_db!(self, db, {
+                db.query(sql)
+                    .bind(("id", id_part.to_string()))
+                    .bind(("add", add.to_vec()))
+                    .bind(("remove", remove.to_vec()))
+                    .bind(("visibility", source.visibility.clone()))
+                    .bind(("owner", source.owner.clone()))
+                    .await
+                    .context("Failed to update anchors")
+            })
+        })
+        .await?;
 
         let written: Vec<String> = response.take(0)?;
         Ok(!written.is_empty())

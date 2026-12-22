@@ -3244,9 +3244,8 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                     .get(&entry_id, &ctx)?
                     .ok_or_else(|| anyhow::anyhow!("Entry not found: {}", entry_id))?;
                 println!("Generating embedding for '{}'...", entry.title);
-                if crate::helpers::auto_embed(&entry.id, db.as_ref())? {
-                    println!("Embedding generated and saved for: {}", entry_id);
-                }
+                crate::helpers::auto_embed(&entry.id, db.as_ref())?;
+                println!("Embedding generated and saved for: {}", entry_id);
             }
         }
 

@@ -382,8 +382,9 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 /// chunk separately, stores chunks in `embedding_chunk` table, and stores a
 /// mean vector on the entry for auto_anchor compatibility.
 ///
-/// Returns `false` when nothing was stored: the entry is missing, or its text
-/// changed while it was being embedded.
+/// Returns `false` only when a vector was computed and then not stored, because
+/// the entry's text changed or the entry was removed in the meantime. An entry
+/// this caller cannot see is skipped and returns `true`.
 pub(crate) fn auto_embed_with(
     entry_id: &str,
     db: &dyn store::KnowledgeStore,
@@ -399,7 +400,7 @@ pub(crate) fn auto_embed_with(
 
     let entry = match db.get(entry_id, &ctx)? {
         Some(e) => e,
-        None => return Ok(false),
+        None => return Ok(true),
     };
 
     let embedding_text = entry.embedding_text();
@@ -458,6 +459,7 @@ pub(crate) fn auto_embed_with(
 /// Auto-embed a knowledge entry after add/update.
 ///
 /// Thin wrapper around `auto_embed_with` that constructs the `TractProvider`
+/// (unlike it, a discarded vector is an error here, so write commands report it)
 /// and chunking tokenizer inline. Use this on single-entry write paths
 /// (Add, Update, Edit, Append, Prepend, Restore) where paying one model
 /// cold-load per call is acceptable.
@@ -465,11 +467,14 @@ pub(crate) fn auto_embed_with(
 /// For batch callers that need to amortize the ~435 MB model cold-load across
 /// N entries, use `auto_embed_with` directly: construct the provider and
 /// tokenizer once, then call `auto_embed_with` in the loop.
-pub(crate) fn auto_embed(entry_id: &str, db: &dyn store::KnowledgeStore) -> Result<bool> {
+pub(crate) fn auto_embed(entry_id: &str, db: &dyn store::KnowledgeStore) -> Result<()> {
     use crate::embeddings::TractProvider;
     let provider = TractProvider::new()?;
     let chunking_tokenizer = crate::embeddings::load_tokenizer()?;
-    auto_embed_with(entry_id, db, &provider, &chunking_tokenizer)
+    if !auto_embed_with(entry_id, db, &provider, &chunking_tokenizer)? {
+        bail!("no vector stored: the entry changed or was removed while it was being embedded");
+    }
+    Ok(())
 }
 
 /// Whether the write path should run `auto_anchor` synchronously after a
@@ -2350,6 +2355,87 @@ mod auto_anchor_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    #[serial]
+    fn shrinking_an_entry_removes_its_old_chunk_rows() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        db.upsert_knowledge(&unembedded("kn-aaaa0001", &long_body()))
+            .unwrap();
+        embed(&db, "kn-aaaa0001");
+        assert!(chunk_rows(&db, "kn-aaaa0001") > 1);
+        change(&db, "kn-aaaa0001", |e| {
+            e.body = Some("Green tea.".to_string())
+        });
+
+        embed(&db, "kn-aaaa0001");
+
+        assert_eq!(read(&db, "kn-aaaa0001").chunk_count, 0);
+        assert_eq!(chunk_rows(&db, "kn-aaaa0001"), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn embed_and_anchor_writes_bump_updated_at() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        let mut entry = unembedded("kn-aaaa0001", "Green tea.");
+        entry.updated_at = Some("2026-01-01T00:00:00Z".to_string());
+        db.upsert_knowledge(&entry).unwrap();
+        let before = read(&db, "kn-aaaa0001").updated_at;
+
+        embed(&db, "kn-aaaa0001");
+        let embedded = read(&db, "kn-aaaa0001");
+        assert_ne!(embedded.updated_at, before);
+
+        let added = ["kn-new".to_string()];
+        assert!(db.update_anchors(&embedded, &added, &[]).unwrap());
+        assert_ne!(read(&db, "kn-aaaa0001").updated_at, embedded.updated_at);
+    }
+
+    #[test]
+    #[serial]
+    fn anchors_are_not_written_after_a_visibility_or_owner_change() {
+        let changes: [(&str, Change); 2] = [
+            ("visibility", |e| e.visibility = "public".to_string()),
+            ("owner", |e| e.owner = Some("bob".to_string())),
+        ];
+        for (what, other_writer) in changes {
+            let db = HookedStore::new();
+            let mut entry = unembedded("kn-aaaa0001", "Green tea.");
+            entry.visibility = "private".to_string();
+            db.upsert_knowledge(&entry).unwrap();
+            let source = read(&db, "kn-aaaa0001");
+            let mut changed = source.clone();
+            other_writer(&mut changed);
+            db.upsert_knowledge(&changed).unwrap();
+
+            let added = ["kn-new".to_string()];
+            assert!(!db.update_anchors(&source, &added, &[]).unwrap(), "{what}");
+        }
+    }
+
+    /// Runs the real model: `auto_embed` builds its own provider.
+    #[test]
+    #[serial]
+    fn auto_embed_errs_only_when_a_vector_was_discarded() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        db.upsert_knowledge(&unembedded("kn-aaaa0001", "Green tea."))
+            .unwrap();
+        db.after_next_get(|db| {
+            change(db, "kn-aaaa0001", |e| {
+                e.body = Some("Black tea.".to_string())
+            })
+        });
+        assert!(auto_embed("kn-aaaa0001", &db).is_err());
+
+        let mut hidden = unembedded("kn-aaaa0002", "Green tea.");
+        hidden.visibility = "private".to_string();
+        db.upsert_knowledge(&hidden).unwrap();
+        assert!(auto_embed("kn-aaaa0002", &db).is_ok());
     }
 }
 

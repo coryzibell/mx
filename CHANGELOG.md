@@ -14,8 +14,10 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
   included. `mx memory auto-anchor` did the same from a snapshot taken at the
   start of the run.
 - A vector is no longer stored if the title, summary, body or tags changed (or
-  the entry was deleted) while it was being computed. You get a warning, and
-  `mx memory embed` picks the entry up later.
+  the entry was deleted) while it was being computed. You get a warning; run
+  `mx memory embed <id>` to embed it. `--json` write commands report it as
+  `embed_deferred`, and `mx memory embed <id>` exits non-zero.
+- Both writes retry a few times on a transaction conflict.
 - Anchors are added to and pruned from the current list, and are not written if
   the entry's visibility or owner changed during the scan.
 - Embedding no longer rewrites tag and applicability edges. `updated_at` is
