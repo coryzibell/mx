@@ -6,6 +6,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+### Changed — `search --semantic` says when its default limit cut it off
+
+- Without `--limit` it returns at most 20 results. That is now documented, and
+  a note on stderr says so when the limit was reached. stdout and `--json` are
+  unchanged.
+
 ### Fixed — blank and multi-line titles are rejected
 
 - `memory add`, `add-batch` and `update --title` accepted a blank title or one

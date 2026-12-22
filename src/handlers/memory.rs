@@ -141,6 +141,21 @@ fn validate_title(title: &str) -> Result<()> {
     Ok(())
 }
 
+/// Result cap for `search --semantic` when `--limit` is not given.
+const SEMANTIC_DEFAULT_LIMIT: usize = 20;
+
+/// The stderr note for a semantic search that filled its default limit.
+/// `fetched` is what the database returned against `db_limit`, before the
+/// in-memory filters.
+fn semantic_limit_note(explicit: Option<usize>, fetched: usize, db_limit: usize) -> Option<String> {
+    (explicit.is_none() && fetched >= db_limit).then(|| {
+        format!(
+            "note: --semantic stopped at its default limit of {SEMANTIC_DEFAULT_LIMIT}; \
+             there may be more results. Pass --limit <N> to ask for more."
+        )
+    })
+}
+
 /// Write-boundary dedup decision (W447): either the content is fresh, or a
 /// same-(session, owner) entry with an equal `dedup_hash` already exists.
 enum DedupDecision {
@@ -723,14 +738,18 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 // candidate-set level BEFORE the DB applies its own LIMIT
                 // (review fix), so it never thins an already-limited result
                 // set and needs no over-fetch multiplier of its own.
-                let requested_limit = filter.limit.unwrap_or(20);
+                let requested_limit = filter.limit.unwrap_or(SEMANTIC_DEFAULT_LIMIT);
                 let db_limit = if filter.tags.is_some() {
                     (requested_limit * 5).min(requested_limit + 200)
                 } else {
                     requested_limit
                 };
 
-                db.semantic_search(&query_embedding, &ctx, &db_filter, db_limit)?
+                let found = db.semantic_search(&query_embedding, &ctx, &db_filter, db_limit)?;
+                if let Some(note) = semantic_limit_note(filter.limit, found.len(), db_limit) {
+                    eprintln!("{note}");
+                }
+                found
             } else {
                 db.search(&query, &ctx, &db_filter)?
             };
@@ -6044,5 +6063,21 @@ mod dedup_gate_tests {
             }
             WriteOutcome::Skipped { .. } => panic!("expected a written outcome, got Skipped"),
         }
+    }
+}
+
+#[cfg(test)]
+mod semantic_limit_note_tests {
+    use super::*;
+
+    #[test]
+    fn speaks_only_when_the_default_limit_filled() {
+        let note = semantic_limit_note(None, 20, 20).expect("default limit filled");
+        assert!(note.contains("20") && note.contains("--limit"), "{note}");
+        assert_eq!(semantic_limit_note(None, 19, 20), None);
+        assert_eq!(semantic_limit_note(Some(20), 20, 20), None);
+        // With --tags the database is over-fetched; only that cap can cut results.
+        assert_eq!(semantic_limit_note(None, 40, 100), None);
+        assert!(semantic_limit_note(None, 100, 100).is_some());
     }
 }

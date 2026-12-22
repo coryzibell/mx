@@ -467,7 +467,8 @@ pub enum MemoryCommands {
         #[command(flatten)]
         filter: EntryFilter,
 
-        /// Use semantic (vector) search instead of keyword search
+        /// Use semantic (vector) search instead of keyword search.
+        /// Returns at most 20 results unless --limit is given
         #[arg(long)]
         semantic: bool,
 
