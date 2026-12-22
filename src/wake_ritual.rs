@@ -3443,6 +3443,23 @@ mod tests {
                 unreachable!()
             }
 
+            fn store_embedding(
+                &self,
+                _source: &KnowledgeEntry,
+                _embedding: &[f32],
+                _model_id: &str,
+                _chunks: &[(crate::chunking::TextChunk, Vec<f32>)],
+            ) -> Result<bool> {
+                unimplemented!()
+            }
+            fn update_anchors(
+                &self,
+                _source: &KnowledgeEntry,
+                _add: &[String],
+                _remove: &[String],
+            ) -> Result<bool> {
+                unimplemented!()
+            }
             fn delete_embedding_chunks(&self, _id: &str) -> Result<()> {
                 unreachable!()
             }

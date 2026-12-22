@@ -1,6 +1,7 @@
 use anyhow::Result;
 use std::path::Path;
 
+use crate::chunking::TextChunk;
 use crate::knowledge::KnowledgeEntry;
 use crate::store_update::{UpdateBuilder, UpdateOutcome, UpdateSpec};
 use crate::types::{
@@ -324,6 +325,28 @@ pub trait KnowledgeStore {
     // =========================================================================
     // EMBEDDING CHUNK OPERATIONS (Issue #346)
     // =========================================================================
+
+    /// Store a vector computed from `source`, with its chunk vectors (empty
+    /// for a short entry), in one transaction. Only the embedding columns and
+    /// `updated_at` are written. Returns `false`, writing nothing, if the row is
+    /// gone or its title, summary, body or tags no longer match `source`.
+    fn store_embedding(
+        &self,
+        source: &KnowledgeEntry,
+        embedding: &[f32],
+        model_id: &str,
+        chunks: &[(TextChunk, Vec<f32>)],
+    ) -> Result<bool>;
+
+    /// Add and remove anchors on the row's current list. Returns `false`,
+    /// writing nothing, if the row is gone or its visibility or owner no longer
+    /// match `source`.
+    fn update_anchors(
+        &self,
+        source: &KnowledgeEntry,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<bool>;
 
     /// Delete all embedding chunks for a knowledge entry
     fn delete_embedding_chunks(&self, entry_id: &str) -> Result<()>;

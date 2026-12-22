@@ -381,12 +381,15 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 /// For long entries (>400 tokens): splits into overlapping chunks, embeds each
 /// chunk separately, stores chunks in `embedding_chunk` table, and stores a
 /// mean vector on the entry for auto_anchor compatibility.
+///
+/// Returns `false` when nothing was stored: the entry is missing, or its text
+/// changed while it was being embedded.
 pub(crate) fn auto_embed_with(
     entry_id: &str,
     db: &dyn store::KnowledgeStore,
     provider: &dyn crate::embeddings::EmbeddingProvider,
     chunking_tokenizer: &tokenizers::Tokenizer,
-) -> Result<()> {
+) -> Result<bool> {
     use crate::chunking::{ChunkConfig, chunk_text};
 
     let ctx = match std::env::var("MX_CURRENT_AGENT") {
@@ -394,9 +397,9 @@ pub(crate) fn auto_embed_with(
         _ => store::AgentContext::public_only(),
     };
 
-    let mut entry = match db.get(entry_id, &ctx)? {
+    let entry = match db.get(entry_id, &ctx)? {
         Some(e) => e,
-        None => return Ok(()),
+        None => return Ok(false),
     };
 
     let embedding_text = entry.embedding_text();
@@ -406,46 +409,25 @@ pub(crate) fn auto_embed_with(
     // Chunking must see ALL tokens to split them correctly.
     let chunks = chunk_text(&embedding_text, chunking_tokenizer, &config);
 
-    if chunks.len() == 1 {
-        // Short entry: single embedding, no chunks
-        let embedding = provider.embed(&chunks[0].text)?;
-        entry.embedding = Some(embedding);
-        entry.embedding_model = Some(provider.model_id().to_string());
-        entry.embedded_at = Some(chrono::Utc::now().to_rfc3339());
-        entry.chunk_count = 0;
-        entry.updated_at = Some(chrono::Utc::now().to_rfc3339());
-        db.upsert_knowledge(&entry)?;
-        db.delete_embedding_chunks(entry_id)?; // clean up any stale chunks
+    // Long entries: one vector per chunk, and their mean on the entry itself.
+    let mut chunk_rows = Vec::new();
+    let vector = if chunks.len() == 1 {
+        provider.embed(&chunks[0].text)?
     } else {
-        // Long entry: chunk, embed each, store chunks + mean vector on entry
-        let mut chunk_embeddings = Vec::with_capacity(chunks.len());
-        for chunk in &chunks {
-            chunk_embeddings.push(provider.embed(&chunk.text)?);
-        }
-
-        // Store chunks (delete-then-insert)
-        db.delete_embedding_chunks(entry_id)?;
-        for (chunk, embedding) in chunks.iter().zip(chunk_embeddings.iter()) {
-            db.insert_embedding_chunk(
-                entry_id,
-                chunk.chunk_index,
-                &chunk.text,
-                chunk.token_offset,
-                chunk.token_count,
-                embedding,
-                provider.model_id(),
-            )?;
+        for chunk in chunks {
+            let embedding = provider.embed(&chunk.text)?;
+            chunk_rows.push((chunk, embedding));
         }
 
         // Mean vector on entry (for auto_anchor compatibility)
         let dims = provider.dimensions();
         let mut mean_vec = vec![0.0f32; dims];
-        for emb in &chunk_embeddings {
+        for (_, emb) in &chunk_rows {
             for (i, v) in emb.iter().enumerate() {
                 mean_vec[i] += v;
             }
         }
-        let n = chunk_embeddings.len() as f32;
+        let n = chunk_rows.len() as f32;
         for v in mean_vec.iter_mut() {
             *v /= n;
         }
@@ -456,16 +438,21 @@ pub(crate) fn auto_embed_with(
                 *v /= l2;
             }
         }
+        mean_vec
+    };
 
-        entry.embedding = Some(mean_vec);
-        entry.embedding_model = Some(provider.model_id().to_string());
-        entry.embedded_at = Some(chrono::Utc::now().to_rfc3339());
-        entry.chunk_count = chunks.len() as i32;
-        entry.updated_at = Some(chrono::Utc::now().to_rfc3339());
-        db.upsert_knowledge(&entry)?;
+    // Embedding takes seconds. Write only the embedding columns, and only if the
+    // text is still the text the vector came from.
+    let stored = db.store_embedding(&entry, &vector, provider.model_id(), &chunk_rows)?;
+    if !stored {
+        eprintln!(
+            "Warning: {} changed or was removed while it was being embedded; no vector stored. \
+             `mx memory embed {}` will embed it.",
+            entry.id, entry.id
+        );
     }
 
-    Ok(())
+    Ok(stored)
 }
 
 /// Auto-embed a knowledge entry after add/update.
@@ -478,7 +465,7 @@ pub(crate) fn auto_embed_with(
 /// For batch callers that need to amortize the ~435 MB model cold-load across
 /// N entries, use `auto_embed_with` directly: construct the provider and
 /// tokenizer once, then call `auto_embed_with` in the loop.
-pub(crate) fn auto_embed(entry_id: &str, db: &dyn store::KnowledgeStore) -> Result<()> {
+pub(crate) fn auto_embed(entry_id: &str, db: &dyn store::KnowledgeStore) -> Result<bool> {
     use crate::embeddings::TractProvider;
     let provider = TractProvider::new()?;
     let chunking_tokenizer = crate::embeddings::load_tokenizer()?;
@@ -501,10 +488,10 @@ pub(crate) fn auto_embed(entry_id: &str, db: &dyn store::KnowledgeStore) -> Resu
 ///
 /// Skipping anchoring does NOT affect durability. By the time this gate is
 /// evaluated the entry has already been `upsert_knowledge`d, read-back
-/// verified (the Add path `bail!`s if the row is absent), and re-upserted by
+/// verified (the Add path `bail!`s if the row is absent), and updated by
 /// `auto_embed` — so the write is provably durable before anchoring would
-/// ever run. `auto_anchor` itself returns early WITHOUT any upsert whenever
-/// an entry has no embedding or no in-band neighbours; its trailing upsert is
+/// ever run. `auto_anchor` itself returns early WITHOUT any write whenever
+/// an entry has no embedding or no in-band neighbours; its trailing write is
 /// an anchor update, not a load-bearing commit. Hence skipping it loses
 /// anchors-for-this-write, nothing else.
 pub(crate) fn write_anchor_enabled(no_auto_anchor: bool) -> bool {
@@ -726,29 +713,21 @@ pub(crate) fn auto_anchor(
         .map(|(id, _)| id)
         .collect();
 
-    // Update the entry with new anchors, filtering out stale ones
-    let mut updated_anchors: Vec<String> = entry
+    // Prune only anchors this scan saw, and apply both lists to the stored
+    // anchors so that changes made by others during the scan survive.
+    let pruned: Vec<String> = entry
         .anchors
-        .clone()
-        .into_iter()
-        .filter(|a| !stale_anchors.contains(a))
+        .iter()
+        .filter(|a| stale_anchors.contains(a) || explicitly_removed.is_some_and(|r| r.contains(a)))
+        .cloned()
         .collect();
 
-    if let Some(removed) = explicitly_removed {
-        updated_anchors.retain(|a| !removed.contains(a));
+    if !db.update_anchors(&entry, &top_matches, &pruned)? {
+        eprintln!(
+            "Warning: {} changed or was removed during auto-anchoring; anchors not written",
+            entry.id
+        );
     }
-
-    updated_anchors.extend(top_matches);
-    updated_anchors.sort();
-    updated_anchors.dedup();
-
-    // Create updated entry
-    let mut updated_entry = entry.clone();
-    updated_entry.anchors = updated_anchors;
-    updated_entry.updated_at = Some(chrono::Utc::now().to_rfc3339());
-
-    // Save to database
-    db.upsert_knowledge(&updated_entry)?;
 
     Ok(())
 }
@@ -1396,6 +1375,24 @@ mod auto_anchor_tests {
             ctx: &AgentContext,
         ) -> Result<Option<store::ReinforcementResult>> {
             self.inner.reinforce(id, amount, cap, ctx)
+        }
+        fn store_embedding(
+            &self,
+            source: &KnowledgeEntry,
+            embedding: &[f32],
+            model_id: &str,
+            chunks: &[(crate::chunking::TextChunk, Vec<f32>)],
+        ) -> Result<bool> {
+            self.inner
+                .store_embedding(source, embedding, model_id, chunks)
+        }
+        fn update_anchors(
+            &self,
+            source: &KnowledgeEntry,
+            add: &[String],
+            remove: &[String],
+        ) -> Result<bool> {
+            self.inner.update_anchors(source, add, remove)
         }
         fn delete_embedding_chunks(&self, entry_id: &str) -> Result<()> {
             self.inner.delete_embedding_chunks(entry_id)
@@ -2074,6 +2071,8 @@ mod auto_anchor_tests {
             .unwrap()
     }
 
+    type Change = fn(&mut KnowledgeEntry);
+
     fn change(db: &dyn KnowledgeStore, id: &str, f: impl FnOnce(&mut KnowledgeEntry)) {
         let mut entry = read(db, id);
         f(&mut entry);
@@ -2149,6 +2148,34 @@ mod auto_anchor_tests {
 
     #[test]
     #[serial]
+    fn embed_accepts_every_shape_of_unchanged_text() {
+        clear_agent_env();
+        let db = HookedStore::new();
+        let shapes: [(&str, Change); 3] = [
+            ("kn-summary", |e| e.summary = Some("Weekly".to_string())),
+            ("kn-titleonly", |e| {
+                e.body = None;
+                e.tags = vec![];
+            }),
+            ("kn-tags", |e| {
+                e.tags = vec![
+                    "zest".to_string(),
+                    "Assam".to_string(),
+                    "kitchen".to_string(),
+                ]
+            }),
+        ];
+        for (id, shape) in shapes {
+            let mut entry = unembedded(id, "Green tea.");
+            shape(&mut entry);
+            db.upsert_knowledge(&entry).unwrap();
+            embed(&db, id);
+            assert!(read(&db, id).embedding.is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    #[serial]
     fn edit_outside_the_embedded_text_survives_embed() {
         clear_agent_env();
         let db = HookedStore::new();
@@ -2173,7 +2200,7 @@ mod auto_anchor_tests {
     #[serial]
     fn edit_to_the_embedded_text_survives_and_no_vector_is_stored() {
         clear_agent_env();
-        let edits: [(&str, fn(&mut KnowledgeEntry)); 4] = [
+        let edits: [(&str, Change); 4] = [
             ("title", |e| e.title = "Coffee order".to_string()),
             ("summary", |e| e.summary = Some("Tea, weekly".to_string())),
             ("body", |e| e.body = Some("Black tea.".to_string())),

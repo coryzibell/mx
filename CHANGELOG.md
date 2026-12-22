@@ -6,6 +6,21 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+### Fixed — embedding and anchoring no longer undo concurrent edits
+
+- **Embedding writes only the embedding columns and anchoring writes only
+  anchors.** Both used to upsert the whole row as it was read before the slow
+  part, which silently reverted any edit made in between, `visibility`
+  included. `mx memory auto-anchor` did the same from a snapshot taken at the
+  start of the run.
+- A vector is no longer stored if the title, summary, body or tags changed (or
+  the entry was deleted) while it was being computed. You get a warning, and
+  `mx memory embed` picks the entry up later.
+- Anchors are added to and pruned from the current list, and are not written if
+  the entry's visibility or owner changed during the scan.
+- Embedding no longer rewrites tag and applicability edges. `updated_at` is
+  still bumped by both writes.
+
 ### Added — `mx doors dispatch`: doors reach dispatched subagents (doors P6, #492)
 
 - **New `mx doors dispatch`, the `PreToolUse(Agent)` entry point.** When a door
