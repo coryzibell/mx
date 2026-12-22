@@ -257,7 +257,7 @@ impl SurrealDatabase {
 
         let tags: Vec<String> = tags_response
             .take(0)
-            .context("Failed to deserialize tags")?;
+            .with_context(|| format!("Failed to deserialize tags for kn-{id_part}"))?;
         Ok(tags)
     }
 

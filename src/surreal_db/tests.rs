@@ -5540,10 +5540,11 @@ fn test_relation_reads_propagate_errors() {
     run(
         "CREATE knowledge:tea SET title = 'Tea order', content_hash = 'h', \
          category = category:insight, source_type = source_type:manual, \
-         entry_type = entry_type:primary",
+         entry_type = entry_type:primary, updated_at = time::now()",
     );
-    run("RELATE knowledge:tea->tagged_with->tag:missing");
     let ctx = crate::store::AgentContext::public_only();
+    assert!(db.get_knowledge("kn-tea", &ctx).unwrap().is_some());
+    run("RELATE knowledge:tea->tagged_with->tag:missing");
     assert!(db.get_knowledge("kn-tea", &ctx).is_err(), "single get");
     assert!(db.list_all(&ctx).is_err(), "hydrate");
 }

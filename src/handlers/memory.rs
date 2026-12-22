@@ -141,7 +141,7 @@ fn validate_title(title: &str) -> Result<()> {
     Ok(())
 }
 
-/// Result cap for `search --semantic` when `--limit` is not given.
+/// Entries `search --semantic` asks for when `--limit` is not given.
 const SEMANTIC_DEFAULT_LIMIT: usize = 20;
 
 /// The stderr note for a semantic search that filled its default limit.
@@ -150,7 +150,7 @@ const SEMANTIC_DEFAULT_LIMIT: usize = 20;
 fn semantic_limit_note(explicit: Option<usize>, fetched: usize, db_limit: usize) -> Option<String> {
     (explicit.is_none() && fetched >= db_limit).then(|| {
         format!(
-            "note: --semantic stopped at its default limit of {SEMANTIC_DEFAULT_LIMIT}; \
+            "note: --semantic only looked at the {db_limit} nearest entries; \
              there may be more results. Pass --limit <N> to ask for more."
         )
     })
@@ -6092,11 +6092,15 @@ mod semantic_limit_note_tests {
     #[test]
     fn speaks_only_when_the_default_limit_filled() {
         let note = semantic_limit_note(None, 20, 20).expect("default limit filled");
-        assert!(note.contains("20") && note.contains("--limit"), "{note}");
+        assert!(
+            note.contains("the 20 nearest") && note.contains("--limit"),
+            "{note}"
+        );
         assert_eq!(semantic_limit_note(None, 19, 20), None);
         assert_eq!(semantic_limit_note(Some(20), 20, 20), None);
         // With --tags the database is over-fetched; only that cap can cut results.
         assert_eq!(semantic_limit_note(None, 40, 100), None);
-        assert!(semantic_limit_note(None, 100, 100).is_some());
+        let note = semantic_limit_note(None, 100, 100).expect("over-fetch filled");
+        assert!(note.contains("the 100 nearest"), "{note}");
     }
 }

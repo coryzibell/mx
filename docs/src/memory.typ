@@ -348,7 +348,7 @@ public-only visibility default and the hidden-private stderr hint.]
   [Search entries by keyword or semantic similarity. Keyword search is the
   default; add `--semantic` to use vector embeddings.],
   flags: (
-    ([`--semantic`], [`flag`], [Use semantic (vector) search instead of keyword search. Returns at most 20 results unless `--limit` is given; a note on stderr says when that default was reached.]),
+    ([`--semantic`], [`flag`], [Use semantic (vector) search instead of keyword search. Without `--limit`, looks at the 20 nearest entries (100 with `--tags`); a note on stderr says when that default was reached.]),
     ([`--activate`], [`flag`], [Activate all returned results: resets `last_activated` (decay clock) and increments `activation_count`. Marks results as intentionally consumed rather than just browsed.]),
   ),
   examples: (

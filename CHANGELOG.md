@@ -19,9 +19,9 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ### Changed — `search --semantic` says when its default limit cut it off
 
-- Without `--limit` it returns at most 20 results. That is now documented, and
-  a note on stderr says so when the limit was reached. stdout and `--json` are
-  unchanged.
+- Without `--limit` it looks at the 20 nearest entries (100 with `--tags`).
+  That is now documented, and a note on stderr says so when that default was
+  reached. stdout and `--json` are unchanged.
 
 ### Fixed — blank and multi-line titles are rejected
 

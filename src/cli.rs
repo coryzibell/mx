@@ -468,7 +468,7 @@ pub enum MemoryCommands {
         filter: EntryFilter,
 
         /// Use semantic (vector) search instead of keyword search.
-        /// Returns at most 20 results unless --limit is given
+        /// Without --limit, looks at the 20 nearest entries (100 with --tags)
         #[arg(long)]
         semantic: bool,
 
