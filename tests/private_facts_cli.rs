@@ -253,3 +253,58 @@ fn fact_listings_hide_other_agents_private_entries() {
         }
     }
 }
+
+/// A fact's title is its opening text, so a maintenance report must not print one
+/// the caller cannot see. The entry here has an anchor that points nowhere.
+#[test]
+#[serial]
+fn sweep_ghosts_hides_other_agents_private_titles() {
+    let dir = TempDir::new().unwrap();
+    ok(mx(
+        &dir,
+        "alice",
+        &[
+            "memory",
+            "add",
+            "--category",
+            "insight",
+            "--title",
+            "Tea order",
+            "--content",
+            BODY,
+            "--anchors",
+            "kn-aaaa0001",
+            "--private",
+            "--no-embed",
+            "--no-auto-anchor",
+        ],
+    ));
+
+    for args in [
+        &["memory", "sweep-ghosts", "--dry-run"][..],
+        &["memory", "sweep-ghosts", "--dry-run", "--json"][..],
+    ] {
+        let owner = ok(mx(&dir, "alice", args));
+        assert!(owner.contains("Tea order"), "{args:?} for owner: {owner}");
+        for other in ["bob", ""] {
+            let out = ok(mx(&dir, other, args));
+            assert!(!out.contains("Tea order"), "{args:?} for {other:?}: {out}");
+            assert!(out.contains("(title hidden)"), "{args:?}: {out}");
+        }
+    }
+}
+
+#[test]
+#[serial]
+fn owner_is_honoured_on_a_public_fact() {
+    let carol = Some(("public".to_string(), "carol".to_string()));
+
+    let dir = TempDir::new().unwrap();
+    let id = added_id(&ok(add_fact(&dir, "alice", &["--owner", "carol"])));
+    assert_eq!(seen_by(&dir, "bob", &id), carol);
+
+    let dir = TempDir::new().unwrap();
+    let line = serde_json::json!({"type": "decision", "content": BODY, "owner": "carol"});
+    let id = added_id(&ok(add_batch(&dir, "alice", line)));
+    assert_eq!(seen_by(&dir, "bob", &id), carol);
+}

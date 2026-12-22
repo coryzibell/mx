@@ -93,9 +93,9 @@ fn emit_show_output(content: &str, id: &str, trailing_newline: bool) -> Result<(
     Ok(())
 }
 
-/// Write `content` to `path`, readable only by its owner (on Unix). The content
-/// goes into a new file that is then renamed over `path`, so whatever already
-/// sits there, a symlink included, is replaced and never written through.
+/// Write `content` to `path`, readable only by its owner (on Unix), through a new
+/// file renamed over `path`. A symlink there is never followed: it is replaced, or
+/// the write fails if another user owns it in a sticky directory.
 fn write_private_file(path: &std::path::Path, content: &str) -> Result<()> {
     use std::io::Write;
     let dir = path.parent().context("path has no parent directory")?;
@@ -4095,7 +4095,16 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 );
             }
 
-            let result = db.sweep_ghost_anchors(dry_run)?;
+            let mut result = db.sweep_ghost_anchors(dry_run)?;
+
+            // The sweep covers every row; a title is shown only to a caller who
+            // can read its entry.
+            let ctx = resolve_agent_context(false, true);
+            for entry in &mut result.affected_entries {
+                if !matches!(db.get(&entry.id, &ctx), Ok(Some(_))) {
+                    entry.title = "(title hidden)".to_string();
+                }
+            }
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
