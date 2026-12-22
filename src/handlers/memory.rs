@@ -394,10 +394,10 @@ enum DedupGate {
 /// category)` candidate group is loaded, then check title+body against it.
 /// This is the ONE place all three new-entry write funnels -- `add_one`'s
 /// standard path, the single-add `--type` fact path, and the batch inline
-/// fact path -- make the dedup decision (fix-round review, structural
-/// finding: the gate was hand-rolled at three call sites with drifting
-/// bypass-signal and fail-open/fail-closed behavior between them). A fourth
-/// funnel now has to edit this function to diverge, not just forget to
+/// fact path -- make the dedup decision. The gate was hand-rolled at all three
+/// with drifting bypass signals. All three dropped the write on a lookup error:
+/// the single adds by aborting the command, the batch by skipping the line. A
+/// fourth funnel now has to edit this function to diverge, not just forget to
 /// copy a change.
 ///
 /// `category` scopes the candidate group (PR #402 finding 1): identical
