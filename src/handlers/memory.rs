@@ -84,12 +84,25 @@ fn emit_show_output(content: &str, id: &str, trailing_newline: bool) -> Result<(
             stdout.flush()?;
         }
         ShowOutput::Divert { path, pointer } => {
-            std::fs::write(&path, content)
+            write_private_file(&path, content)
                 .with_context(|| format!("failed to write memory content to {}", path.display()))?;
             print!("{}", pointer);
             std::io::stdout().flush()?;
         }
     }
+    Ok(())
+}
+
+/// Write `content` to `path`, readable only by its owner (on Unix). The content
+/// goes into a new file that is then renamed over `path`, so whatever already
+/// sits there, a symlink included, is replaced and never written through.
+fn write_private_file(path: &std::path::Path, content: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = path.parent().context("path has no parent directory")?;
+    // `NamedTempFile` creates its file exclusively, with mode 0600.
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(content.as_bytes())?;
+    file.persist(path)?;
     Ok(())
 }
 
@@ -4262,6 +4275,47 @@ mod show_divert_tests {
         assert_eq!(written, content, "diverted file must hold the full content");
 
         let _ = std::fs::remove_file(&expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diverted_file_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let id = format!("kn-mode{}", std::process::id());
+        let path = std::env::temp_dir().join(format!("mx-memory-{id}.md"));
+        let content = "z".repeat(BASH_STDOUT_DIVERT_THRESHOLD + 1);
+
+        // Twice: a second show of the same entry replaces the first file.
+        for _ in 0..2 {
+            emit_show_output(&content, &id, false).expect("emit should succeed");
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diverted_write_does_not_follow_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        let id = format!("kn-link{}", std::process::id());
+        let path = std::env::temp_dir().join(format!("mx-memory-{id}.md"));
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let content = "z".repeat(BASH_STDOUT_DIVERT_THRESHOLD + 1);
+
+        emit_show_output(&content, &id, false).expect("emit should succeed");
+
+        let link = std::fs::symlink_metadata(&path).unwrap();
+        let victim_content = std::fs::read_to_string(&victim).unwrap();
+        let shown = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(victim_content, "untouched");
+        assert!(link.file_type().is_file(), "the link must be replaced");
+        assert_eq!(shown, content);
     }
 }
 

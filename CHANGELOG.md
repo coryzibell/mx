@@ -18,6 +18,9 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
   entries. They now show private entries only to their owner.
 - `add-batch` rejects a `private` or `visibility` value it cannot read instead
   of storing the line as public.
+- `memory show` on a long entry wrote its temp file with default permissions
+  and followed a symlink found at that name. The file is now readable only by
+  its owner and replaces whatever was at the path.
 
 ### Added — `mx doors dispatch`: doors reach dispatched subagents (doors P6, #492)
 
