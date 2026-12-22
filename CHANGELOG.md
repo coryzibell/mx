@@ -6,6 +6,19 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com).
 
 ## [Unreleased]
 
+### Fixed — private facts stay private
+
+- `mx memory add --type ... --private` (and `--visibility private`) stored the
+  fact as public, as did an `add-batch` line with `type` and `private: true`.
+  Both now store a private row owned by `--owner`, else the writing agent.
+  `--owner` is no longer dropped on those paths.
+- A fact write that would replace a private entry with a public one, or with
+  another owner's, is now refused.
+- `recent`, `wake-fetch` and `open-threads` printed every agent's private
+  entries. They now show private entries only to their owner.
+- `add-batch` rejects a `private` or `visibility` value it cannot read instead
+  of storing the line as public.
+
 ### Added — `mx doors dispatch`: doors reach dispatched subagents (doors P6, #492)
 
 - **New `mx doors dispatch`, the `PreToolUse(Agent)` entry point.** When a door

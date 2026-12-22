@@ -269,6 +269,10 @@ impl KnowledgeStore for SurrealDatabase {
         self.get_entries_for_session(session_id, owner, category, ctx)
     }
 
+    fn private_row_owner(&self, id: &str) -> Result<Option<Option<String>>> {
+        self.private_row_owner(id)
+    }
+
     fn get_session_for_fact(&self, fact_id: &str) -> Result<Option<String>> {
         self.get_session_for_fact(fact_id)
     }

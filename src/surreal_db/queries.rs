@@ -1412,14 +1412,17 @@ impl SurrealDatabase {
     /// thread widget needs: id, body, state, created_at, resonance, tags.
     ///
     /// Open = summary IS NONE OR summary.state IS NONE OR summary.state = "open"
-    pub fn open_threads(&self) -> Result<serde_json::Value> {
-        Self::runtime().block_on(self.open_threads_async())
+    pub fn open_threads(&self, ctx: &crate::store::AgentContext) -> Result<serde_json::Value> {
+        Self::runtime().block_on(self.open_threads_async(ctx))
     }
 
-    async fn open_threads_async(&self) -> Result<serde_json::Value> {
-        let mut response = with_db!(self, db, {
-            db.query(
-                "SELECT
+    async fn open_threads_async(
+        &self,
+        ctx: &crate::store::AgentContext,
+    ) -> Result<serde_json::Value> {
+        let (visibility_clause, current_agent) = Self::build_visibility_filter(ctx);
+        let sql = format!(
+            "SELECT
                     meta::id(id) AS id,
                     body,
                     summary,
@@ -1429,10 +1432,16 @@ impl SurrealDatabase {
                 FROM knowledge
                 WHERE category = category:thread
                   AND (summary IS NONE OR summary.state IS NONE OR summary.state = 'open')
-                ORDER BY created_at DESC",
-            )
-            .await
-            .context("Failed to query open threads")
+                  {visibility_clause}
+                ORDER BY created_at DESC"
+        );
+
+        let mut response = with_db!(self, db, {
+            let mut query = db.query(&sql);
+            if let Some(agent) = current_agent {
+                query = query.bind(("current_agent", agent));
+            }
+            query.await.context("Failed to query open threads")
         })?;
 
         let rows: Vec<serde_json::Value> = response.take(0).unwrap_or_default();

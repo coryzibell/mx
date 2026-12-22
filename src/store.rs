@@ -552,6 +552,14 @@ pub trait KnowledgeStore {
         ctx: &AgentContext,
     ) -> Result<Vec<DedupCandidate>>;
 
+    /// The owner of the private row at `id`: `None` when there is no private row
+    /// there. It ignores visibility and returns no content, so a writer can tell
+    /// that an upsert would replace a row it cannot read. A store that does not
+    /// implement it refuses the write.
+    fn private_row_owner(&self, _id: &str) -> Result<Option<Option<String>>> {
+        anyhow::bail!("this store cannot check an entry's visibility")
+    }
+
     /// Get the session a fact was extracted from
     fn get_session_for_fact(&self, fact_id: &str) -> Result<Option<String>>;
 

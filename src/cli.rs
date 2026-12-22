@@ -615,7 +615,8 @@ pub enum MemoryCommands {
         #[arg(long, conflicts_with = "private")]
         visibility: Option<String>,
 
-        /// Explicit owner (defaults to source_agent or MX_CURRENT_AGENT if private)
+        /// Explicit owner (defaults to source_agent or MX_CURRENT_AGENT if private;
+        /// a public --type fact defaults to agent:<id>)
         #[arg(long)]
         owner: Option<String>,
 

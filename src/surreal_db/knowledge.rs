@@ -710,6 +710,23 @@ impl SurrealDatabase {
         Ok(record_id)
     }
 
+    /// See `KnowledgeStore::private_row_owner`.
+    pub fn private_row_owner(&self, id: &str) -> Result<Option<Option<String>>> {
+        let id_part = id.strip_prefix("kn-").unwrap_or(id).to_string();
+        Self::runtime().block_on(async {
+            let mut response = with_db!(self, db, {
+                db.query(
+                    "SELECT owner FROM type::thing('knowledge', $id) WHERE visibility = 'private'",
+                )
+                .bind(("id", id_part))
+                .await
+                .context("Failed to check entry visibility")
+            })?;
+            let rows: Vec<serde_json::Value> = response.take(0)?;
+            Ok(rows.first().map(|r| r["owner"].as_str().map(String::from)))
+        })
+    }
+
     /// Get a knowledge entry by ID
     pub fn get_knowledge(
         &self,
