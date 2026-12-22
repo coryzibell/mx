@@ -34,11 +34,14 @@
 //! # Known exceptions to the single update path
 //!
 //! `update_summary` delegates here, so the builder is the *primary* place
-//! per-id knowledge `UPDATE ... SET` is built. THREE backend methods are
+//! per-id knowledge `UPDATE ... SET` is built. A few backend methods are
 //! deliberate, tracked exceptions that hand-write their own
 //! `UPDATE knowledge SET ...` because their shapes can't be expressed by a
 //! per-id column spec:
 //!
+//! - `store_embedding` and `update_anchors` — bind arrays, and write only if
+//!   the row still matches what the caller read (the builder has no condition
+//!   beyond visibility).
 //! - `update_activations` — a single-id direct-record fast path
 //!   (`type::thing('knowledge', $id)`) plus a bulk multi-id fallback
 //!   (`WHERE id IN $ids`) for anything else.
@@ -48,7 +51,7 @@
 //!
 //! The builder is per-id, so the two activation writers can't ride it;
 //! `reinforce`'s read-compute-write loop likewise doesn't fit a column spec.
-//! All three are left as-is by design; they are not drift bugs.
+//! All are left as-is by design; they are not drift bugs.
 
 use anyhow::Result;
 

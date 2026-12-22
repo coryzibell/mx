@@ -1,3 +1,4 @@
+use crate::chunking::TextChunk;
 use anyhow::Result;
 
 use crate::knowledge::KnowledgeEntry;
@@ -307,6 +308,25 @@ impl KnowledgeStore for SurrealDatabase {
 
     fn list_relationship_types(&self) -> Result<Vec<RelationshipType>> {
         self.list_relationship_types()
+    }
+
+    fn store_embedding(
+        &self,
+        source: &KnowledgeEntry,
+        embedding: &[f32],
+        model_id: &str,
+        chunks: &[(TextChunk, Vec<f32>)],
+    ) -> Result<bool> {
+        self.store_embedding(source, embedding, model_id, chunks)
+    }
+
+    fn update_anchors(
+        &self,
+        source: &KnowledgeEntry,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<bool> {
+        self.update_anchors(source, add, remove)
     }
 
     fn delete_embedding_chunks(&self, entry_id: &str) -> Result<()> {

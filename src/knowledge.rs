@@ -295,6 +295,7 @@ impl KnowledgeEntry {
     ///
     /// Combines title, summary/body, and tags into a single string
     /// optimized for semantic embedding models.
+    // `store_embedding` compares these same inputs before writing a vector.
     pub fn embedding_text(&self) -> String {
         let mut parts = vec![self.title.clone()];
 

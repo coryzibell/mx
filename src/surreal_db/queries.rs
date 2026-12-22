@@ -7,7 +7,7 @@ use surrealdb::sql::Thing;
 use crate::knowledge::KnowledgeEntry;
 use crate::store::WAKE_EXCLUDED_TAGS;
 
-use super::connection::normalize_datetime;
+use super::connection::{normalize_datetime, retrying_conflicts};
 use super::{SurrealConnection, SurrealDatabase};
 
 /// The first excluded tag this entry carries, by EXACT match. Prefix matching
@@ -695,8 +695,10 @@ impl SurrealDatabase {
     ) -> Result<bool> {
         // Delegate to the builder's targeted-update path (Issue #134). This is the
         // primary place per-id knowledge `UPDATE ... SET` statements are built.
-        // Three tracked exceptions hand-write their own `UPDATE knowledge SET ...`
+        // Tracked exceptions hand-write their own `UPDATE knowledge SET ...`
         // because their shapes can't ride a per-id builder spec:
+        // `store_embedding_async` and `update_anchors_async` (array values and
+        // conditions on the row's current state),
         // `update_activations_async` (a single-id `type::thing(...)` fast path,
         // falling back to bulk multi-id `WHERE id IN $ids` for more than one id),
         // `increment_activation_count_async` (bulk multi-id `WHERE id IN $ids`
@@ -711,6 +713,140 @@ impl SurrealDatabase {
             add_tags: Vec::new(),
         };
         Ok(self.apply_update_async(id, &spec, ctx).await?.applied)
+    }
+
+    /// Write the embedding columns and chunk rows for a vector computed from
+    /// `source`. See [`crate::store::KnowledgeStore::store_embedding`].
+    pub fn store_embedding(
+        &self,
+        source: &KnowledgeEntry,
+        embedding: &[f32],
+        model_id: &str,
+        chunks: &[(crate::chunking::TextChunk, Vec<f32>)],
+    ) -> Result<bool> {
+        Self::runtime().block_on(self.store_embedding_async(source, embedding, model_id, chunks))
+    }
+
+    async fn store_embedding_async(
+        &self,
+        source: &KnowledgeEntry,
+        embedding: &[f32],
+        model_id: &str,
+        chunks: &[(crate::chunking::TextChunk, Vec<f32>)],
+    ) -> Result<bool> {
+        let id_part = source.id.strip_prefix("kn-").unwrap_or(&source.id);
+        let chunk_rows: Vec<serde_json::Value> = chunks
+            .iter()
+            .map(|(chunk, vector)| {
+                serde_json::json!({
+                    "id": format!("{}_{}", source.id, chunk.chunk_index),
+                    "chunk_index": chunk.chunk_index,
+                    "chunk_text": chunk.text,
+                    "token_offset": chunk.token_offset,
+                    "token_count": chunk.token_count,
+                    "embedding": vector,
+                })
+            })
+            .collect();
+
+        // The WHERE clause mirrors `KnowledgeEntry::embedding_text`: title,
+        // summary (or body when there is none) and tags.
+        let sql = "BEGIN TRANSACTION;
+            LET $hit = (UPDATE type::thing('knowledge', $id) SET
+                    embedding = $embedding,
+                    embedding_model = $model,
+                    embedded_at = time::now(),
+                    chunk_count = $chunk_count,
+                    updated_at = time::now()
+                WHERE title = $title
+                    AND summary = $summary
+                    AND (summary != NONE OR body = $body)
+                    AND array::sort((SELECT VALUE out.name FROM tagged_with
+                        WHERE in = type::thing('knowledge', $id))) = array::sort($tags)
+                RETURN VALUE meta::id(id));
+            IF array::len($hit) > 0 {
+                DELETE embedding_chunk WHERE entry_id = $entry_id;
+                FOR $chunk IN $chunks {
+                    UPSERT type::thing('embedding_chunk', $chunk.id) SET
+                        entry_id = $entry_id,
+                        chunk_index = $chunk.chunk_index,
+                        chunk_text = $chunk.chunk_text,
+                        token_offset = $chunk.token_offset,
+                        token_count = $chunk.token_count,
+                        embedding = $chunk.embedding,
+                        embedding_model = $model;
+                };
+            };
+            RETURN array::len($hit) > 0;
+            COMMIT TRANSACTION;";
+
+        let mut response = retrying_conflicts("Failed to store embedding", || async {
+            with_db!(self, db, {
+                db.query(sql)
+                    .bind(("id", id_part.to_string()))
+                    .bind(("entry_id", source.id.clone()))
+                    .bind(("embedding", embedding.to_vec()))
+                    .bind(("model", model_id.to_string()))
+                    .bind(("chunk_count", chunks.len() as i64))
+                    .bind(("chunks", chunk_rows.clone()))
+                    .bind(("title", source.title.clone()))
+                    .bind(("summary", source.summary.clone()))
+                    .bind(("body", source.body.clone()))
+                    .bind(("tags", source.tags.clone()))
+                    .await
+                    .context("Failed to store embedding")
+            })
+        })
+        .await?;
+
+        let last = response.num_statements().saturating_sub(1);
+        let stored: Option<bool> = response.take(last)?;
+        stored.context("Storing an embedding returned no result")
+    }
+
+    /// Add and remove anchors in place.
+    /// See [`crate::store::KnowledgeStore::update_anchors`].
+    pub fn update_anchors(
+        &self,
+        source: &KnowledgeEntry,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<bool> {
+        Self::runtime().block_on(self.update_anchors_async(source, add, remove))
+    }
+
+    async fn update_anchors_async(
+        &self,
+        source: &KnowledgeEntry,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<bool> {
+        let id_part = source.id.strip_prefix("kn-").unwrap_or(&source.id);
+        // Visibility and owner decide which anchors are allowed, so a change to
+        // either since the read voids this write.
+        let sql = "UPDATE type::thing('knowledge', $id) SET
+                anchors = array::sort(array::union(
+                    array::complement(anchors ?? [], $remove), $add)),
+                updated_at = time::now()
+            WHERE visibility = $visibility AND owner = $owner
+            RETURN VALUE meta::id(id)";
+
+        let mut response = retrying_conflicts("Failed to update anchors", || async {
+            with_db!(self, db, {
+                db.query(sql)
+                    .bind(("id", id_part.to_string()))
+                    .bind(("add", add.to_vec()))
+                    .bind(("remove", remove.to_vec()))
+                    .bind(("visibility", source.visibility.clone()))
+                    .bind(("owner", source.owner.clone()))
+                    .await
+                    .context("Failed to update anchors")
+            })
+        })
+        .await?;
+
+        let written: Vec<String> = response.take(0)?;
+        Ok(!written.is_empty())
     }
 
     /// Builder-pattern targeted update (Issue #134).

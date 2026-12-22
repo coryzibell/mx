@@ -3190,6 +3190,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
 
                 let mut embedded = 0;
                 let mut skipped = 0;
+                let mut not_stored = 0;
 
                 println!("Found {} entries to embed", total);
                 for entry in &entries {
@@ -3212,14 +3213,22 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                         total - skipped,
                         entry.title
                     );
-                    crate::helpers::auto_embed_with(
+                    if !crate::helpers::auto_embed_with(
                         &entry.id,
                         db.as_ref(),
                         &provider,
                         &chunking_tokenizer,
-                    )?;
+                    )? {
+                        not_stored += 1;
+                    }
                 }
-                if long_only.is_some() {
+                if not_stored > 0 {
+                    println!(
+                        "Embedded {} entries ({} changed or were removed during the run)",
+                        embedded - not_stored,
+                        not_stored
+                    );
+                } else if long_only.is_some() {
                     println!(
                         "Embedded {} entries ({} skipped below threshold)",
                         embedded, skipped
@@ -3410,35 +3419,21 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                         entry.id
                     );
                 } else {
-                    // Update the entry with new anchors, filtering out stale ones
                     let new_anchor_ids: Vec<String> =
                         top_matches.iter().map(|(id, _, _)| id.clone()).collect();
 
-                    let mut updated_anchors: Vec<String> = entry
-                        .anchors
-                        .clone()
-                        .into_iter()
-                        .filter(|a| !stale_anchors.contains(a))
-                        .collect();
-                    updated_anchors.extend(new_anchor_ids);
-                    updated_anchors.sort();
-                    updated_anchors.dedup();
-
-                    // Create updated entry
-                    let mut updated_entry = entry.clone();
-                    updated_entry.anchors = updated_anchors;
-                    updated_entry.updated_at = Some(chrono::Utc::now().to_rfc3339());
-
-                    // Save to database
-                    db.upsert_knowledge(&updated_entry)?;
-
-                    println!(
-                        "Added {} anchors, pruned {} stale",
-                        top_matches.len(),
-                        stale_anchors.len()
-                    );
-                    total_added += top_matches.len();
-                    total_pruned += stale_anchors.len();
+                    // Writes anchors only: `entry` was read before the run began.
+                    if db.update_anchors(&entry, &new_anchor_ids, &stale_anchors)? {
+                        println!(
+                            "Added {} anchors, pruned {} stale",
+                            top_matches.len(),
+                            stale_anchors.len()
+                        );
+                        total_added += top_matches.len();
+                        total_pruned += stale_anchors.len();
+                    } else {
+                        println!("Skipped {}: changed or removed during the run", entry.id);
+                    }
                 }
             }
 
@@ -4503,6 +4498,24 @@ mod dedup_gate_tests {
         ) -> Result<Option<store::ReinforcementResult>> {
             self.inner.reinforce(id, amount, cap, ctx)
         }
+        fn store_embedding(
+            &self,
+            source: &knowledge::KnowledgeEntry,
+            embedding: &[f32],
+            model_id: &str,
+            chunks: &[(crate::chunking::TextChunk, Vec<f32>)],
+        ) -> Result<bool> {
+            self.inner
+                .store_embedding(source, embedding, model_id, chunks)
+        }
+        fn update_anchors(
+            &self,
+            source: &knowledge::KnowledgeEntry,
+            add: &[String],
+            remove: &[String],
+        ) -> Result<bool> {
+            self.inner.update_anchors(source, add, remove)
+        }
         fn delete_embedding_chunks(&self, entry_id: &str) -> Result<()> {
             self.inner.delete_embedding_chunks(entry_id)
         }
@@ -4865,6 +4878,24 @@ mod dedup_gate_tests {
             ctx: &AgentContext,
         ) -> Result<Option<store::ReinforcementResult>> {
             self.inner.reinforce(id, amount, cap, ctx)
+        }
+        fn store_embedding(
+            &self,
+            source: &knowledge::KnowledgeEntry,
+            embedding: &[f32],
+            model_id: &str,
+            chunks: &[(crate::chunking::TextChunk, Vec<f32>)],
+        ) -> Result<bool> {
+            self.inner
+                .store_embedding(source, embedding, model_id, chunks)
+        }
+        fn update_anchors(
+            &self,
+            source: &knowledge::KnowledgeEntry,
+            add: &[String],
+            remove: &[String],
+        ) -> Result<bool> {
+            self.inner.update_anchors(source, add, remove)
         }
         fn delete_embedding_chunks(&self, entry_id: &str) -> Result<()> {
             self.inner.delete_embedding_chunks(entry_id)
@@ -5234,6 +5265,24 @@ mod dedup_gate_tests {
             ctx: &AgentContext,
         ) -> Result<Option<store::ReinforcementResult>> {
             self.inner.reinforce(id, amount, cap, ctx)
+        }
+        fn store_embedding(
+            &self,
+            source: &knowledge::KnowledgeEntry,
+            embedding: &[f32],
+            model_id: &str,
+            chunks: &[(crate::chunking::TextChunk, Vec<f32>)],
+        ) -> Result<bool> {
+            self.inner
+                .store_embedding(source, embedding, model_id, chunks)
+        }
+        fn update_anchors(
+            &self,
+            source: &knowledge::KnowledgeEntry,
+            add: &[String],
+            remove: &[String],
+        ) -> Result<bool> {
+            self.inner.update_anchors(source, add, remove)
         }
         fn delete_embedding_chunks(&self, entry_id: &str) -> Result<()> {
             self.inner.delete_embedding_chunks(entry_id)
