@@ -66,7 +66,7 @@ explicitly apply the schema (it ignores `MX_SKIP_SCHEMA`).]
     ([`--content-type`], [`string`], [Content type: `text`, `code`, `config`, `data`, `binary`. Default: `text`.]),
     ([`--private`],    [`flag`],   [Mark as private (only visible to owner). Shorthand for `--visibility private`.]),
     ([`--visibility`], [`string`], [Set visibility: `public` or `private`.]),
-    ([`--owner`],      [`string`], [Explicit owner. Defaults to `source_agent` or `MX_CURRENT_AGENT` if private.]),
+    ([`--owner`],      [`string`], [Explicit owner. Defaults to `source_agent` or `MX_CURRENT_AGENT` if private. A public fact (`--type`) defaults to `agent:<id>`.]),
     ([`--resonance`],  [`int`],    [Resonance level (1--10, or higher for transcendent).]),
     ([`--resonance-type`], [`string`], [Resonance type: `foundational`, `transformative`, `relational`, `operational`, `ephemeral`, `session`.]),
     ([`--wake-phrase`], [`string`], [Wake phrase for memory ritual verification.]),
@@ -127,7 +127,12 @@ per-entry fields (`category`, `title`, `content`, `source_agent`, `tags`,
 field overrides except `--no-embed`. This design supports heterogeneous batches
 (facts, person nodes, summaries, blooms) in a single invocation --- which is
 the primary batch-write use-case. Per line, `allow_duplicate: true` mirrors
-`--allow-duplicate` on the single-add path -- see below.]
+`--allow-duplicate` on the single-add path -- see below. A line whose `private`
+is not a boolean, or whose `visibility` is not `public` or `private`, fails.]
+
+#note[A fact's id comes from its session and the first 60 characters of its
+text. A fact write that would replace a private entry with a public one, or with
+another owner's, is refused.]
 
 // ═══════════════════════════════════════════════════════════════════════
 // WRITE-BOUNDARY DEDUPLICATION
@@ -386,7 +391,7 @@ engagement. Use `--activate` when you are intentionally consuming the results
   "mx memory recent",
   [List recent ephemeral facts with decay. By default shows only ephemeral
   entries from the last 10 days. Use `--all-types` to surface all resonance
-  types.],
+  types. Private entries are shown only to their owner (`MX_CURRENT_AGENT`).],
   flags: (
     ([`--days`],           [`int`],    [Number of days to look back. Default: `10`.]),
     ([`--json`],           [`flag`],   [Output as JSON.]),
@@ -806,7 +811,8 @@ counted too, although it would not have made the cut untagged.
   "mx memory wake-fetch",
   [Fetch facts for the wake ritual. Returns entries with resonance >= 3
   across all types, sorted by resonance (highest first). Designed as a
-  data source for wake ritual presentation.],
+  data source for wake ritual presentation. Private entries are shown only to
+  their owner (`MX_CURRENT_AGENT`).],
   flags: (
     ([`--days`],  [`int`], [Number of days to look back. Default: `15`.]),
     ([`--limit`], [`int`], [Maximum number of results. Default: `100`.]),
@@ -1074,7 +1080,7 @@ removed in a future release.]
 #command(
   "mx memory open-threads",
   [List open threads (`category:thread` entries with `state=\"open\"` or no
-  state).],
+  state). Private threads are shown only to their owner (`MX_CURRENT_AGENT`).],
   flags: (
     ([`--json`], [`flag`], [Output as JSON array (required for dashboard consumers).]),
   ),

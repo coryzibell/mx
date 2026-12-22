@@ -84,12 +84,25 @@ fn emit_show_output(content: &str, id: &str, trailing_newline: bool) -> Result<(
             stdout.flush()?;
         }
         ShowOutput::Divert { path, pointer } => {
-            std::fs::write(&path, content)
+            write_private_file(&path, content)
                 .with_context(|| format!("failed to write memory content to {}", path.display()))?;
             print!("{}", pointer);
             std::io::stdout().flush()?;
         }
     }
+    Ok(())
+}
+
+/// Write `content` to `path`, readable only by its owner (on Unix), through a new
+/// file renamed over `path`. A symlink there is never followed: it is replaced, or
+/// the write fails if another user owns it in a sticky directory.
+fn write_private_file(path: &std::path::Path, content: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = path.parent().context("path has no parent directory")?;
+    // `NamedTempFile` creates its file exclusively, with mode 0600.
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(content.as_bytes())?;
+    file.persist(path)?;
     Ok(())
 }
 
@@ -127,6 +140,50 @@ fn write_verification_ctx(
         Some(owner) if visibility == "private" => store::AgentContext::for_agent(owner),
         _ => store::AgentContext::for_agent(acting_agent),
     }
+}
+
+/// Visibility and owner for a fact row. A private row is owned by the bare
+/// agent id (or `--owner`), which is what the visibility filter compares against.
+fn fact_visibility_and_owner(
+    is_private: bool,
+    owner: Option<String>,
+    agent_id: &str,
+) -> (String, String) {
+    if is_private {
+        let owner = owner.unwrap_or_else(|| agent_id.to_string());
+        ("private".to_string(), owner)
+    } else {
+        let owner = owner.unwrap_or_else(|| format!("agent:{}", agent_id));
+        ("public".to_string(), owner)
+    }
+}
+
+/// Refuse a fact write that would replace a private row with a public one, or
+/// with another owner's. Fact ids derive from the session and opening text and
+/// the write is an upsert, so two different writes can land on one row.
+fn guard_private_fact(
+    db: &dyn store::KnowledgeStore,
+    entry: &knowledge::KnowledgeEntry,
+) -> Result<()> {
+    let Some(owner) = db.private_row_owner(&entry.id)? else {
+        return Ok(());
+    };
+    if entry.visibility == "private" && entry.owner == owner {
+        return Ok(());
+    }
+    bail!(
+        "write refused: '{}' is already a private entry with the same session and opening text; \
+         nothing was written",
+        entry.id
+    );
+}
+
+/// Keep public entries and the context agent's own private ones. The recent-fact
+/// queries return every row, so their callers must apply this before printing.
+fn retain_visible(entries: &mut Vec<knowledge::KnowledgeEntry>, ctx: &store::AgentContext) {
+    entries.retain(|e| {
+        e.visibility != "private" || (ctx.agent_id.is_some() && e.owner == ctx.agent_id)
+    });
 }
 
 /// Write-boundary dedup decision (W447): either the content is fresh, or a
@@ -943,7 +1000,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
 
         MemoryCommands::OpenThreads { json } => {
             let db = open_surreal(&config, verbose)?;
-            let threads = db.open_threads()?;
+            let threads = db.open_threads(&resolve_agent_context(false, true))?;
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&threads)?);
@@ -1173,6 +1230,8 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 }
 
                 let summary_json = serde_json::Value::Object(metadata).to_string();
+                let (fact_visibility, fact_owner) =
+                    fact_visibility_and_owner(is_private, owner, &agent_id);
 
                 // Merge routed tags with any user-provided tags
                 let mut tag_list: Vec<String> =
@@ -1205,8 +1264,8 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                     session_id: session.clone(),
                     ephemeral: true,
                     content_type_id: Some("content_type:text".to_string()),
-                    owner: Some(format!("agent:{}", agent_id)),
-                    visibility: "public".to_string(),
+                    owner: Some(fact_owner),
+                    visibility: fact_visibility,
                     resonance: resonance.unwrap_or(3),
                     resonance_type: Some("ephemeral".to_string()),
                     last_activated: None,
@@ -1269,6 +1328,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 }
 
                 // Insert the fact
+                guard_private_fact(db.as_ref(), &entry)?;
                 db.upsert_knowledge(&entry)?;
 
                 // Verify the write landed. SurrealDB's PERMISSIONS clause silently
@@ -1276,7 +1336,11 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 // read-after-write catches that and turns silent data-loss into a
                 // loud failure.
                 {
-                    let ctx = store::AgentContext::for_agent(&agent_id);
+                    let ctx = write_verification_ctx(
+                        &entry.visibility,
+                        entry.owner.as_deref(),
+                        &agent_id,
+                    );
                     if db.get(&id, &ctx)?.is_none() {
                         bail!(
                             "write rejected: fact '{}' was not persisted (likely a permission denial — check that the writing agent owns the entry or has permission to create it)",
@@ -2653,6 +2717,25 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                     },
                 };
 
+                // A privacy field that cannot be read is an error, not "public".
+                let field = |key: &str| v.get(key).filter(|x| !x.is_null());
+                if field("private").is_some_and(|x| !x.is_boolean()) {
+                    entry_errors
+                        .push((line_idx + 1, "'private' must be true or false".to_string()));
+                    continue;
+                }
+                if field("visibility")
+                    .is_some_and(|x| !matches!(x.as_str(), Some("public" | "private")))
+                {
+                    entry_errors.push((
+                        line_idx + 1,
+                        "'visibility' must be 'public' or 'private'".to_string(),
+                    ));
+                    continue;
+                }
+                let is_private =
+                    bool_field("private") || str_field("visibility").as_deref() == Some("private");
+
                 // Determine the fact-type path vs standard path.
                 if let Some(fact_type) = str_field("type") {
                     // Fact-type routing path.
@@ -2717,6 +2800,8 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                         );
                     }
                     let summary_json = serde_json::Value::Object(metadata).to_string();
+                    let (fact_visibility, fact_owner) =
+                        fact_visibility_and_owner(is_private, str_field("owner"), &agent_id);
 
                     let entry = knowledge::KnowledgeEntry {
                         id: id.clone(),
@@ -2737,8 +2822,8 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                         session_id: session.clone(),
                         ephemeral: true,
                         content_type_id: Some("content_type:text".to_string()),
-                        owner: Some(format!("agent:{}", agent_id)),
-                        visibility: "public".to_string(),
+                        owner: Some(fact_owner),
+                        visibility: fact_visibility,
                         resonance: int_field("resonance").unwrap_or(3),
                         resonance_type: Some("ephemeral".to_string()),
                         last_activated: None,
@@ -2801,6 +2886,10 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                         }
                     }
 
+                    if let Err(e) = guard_private_fact(db.as_ref(), &entry) {
+                        entry_errors.push((line_idx + 1, e.to_string()));
+                        continue;
+                    }
                     match db.upsert_knowledge(&entry) {
                         Ok(_) => {}
                         Err(e) => {
@@ -2810,7 +2899,11 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                     }
 
                     // Read-back verify (same as single-add path)
-                    let ctx = store::AgentContext::for_agent(&agent_id);
+                    let ctx = write_verification_ctx(
+                        &entry.visibility,
+                        entry.owner.as_deref(),
+                        &agent_id,
+                    );
                     match db.get(&id, &ctx) {
                         Ok(Some(_)) => {}
                         Ok(None) => {
@@ -2960,8 +3053,6 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                         }
                     }
 
-                    let is_private = bool_field("private")
-                        || str_field("visibility").as_deref() == Some("private");
                     let entry_visibility = if is_private {
                         "private".to_string()
                     } else {
@@ -3638,6 +3729,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
             } else {
                 db.query_recent_facts(days)?
             };
+            retain_visible(&mut facts, &resolve_agent_context(false, true));
 
             // Filter by resonance_type if provided (works with both code paths)
             if let Some(ref rtype) = resonance_type {
@@ -3750,6 +3842,7 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
             let db = store::create_store_with_verbose(&config.db_path, verbose)?;
 
             let mut facts = db.query_recent_facts_all_types(days)?;
+            retain_visible(&mut facts, &resolve_agent_context(false, true));
 
             // Filter to resonance >= 3 AND extract fact_type in a single pass.
             // Collect (entry, fact_type) pairs so we don't re-parse summary JSON later.
@@ -4002,7 +4095,16 @@ pub(crate) fn handle_memory(cmd: MemoryCommands, verbose: bool) -> Result<()> {
                 );
             }
 
-            let result = db.sweep_ghost_anchors(dry_run)?;
+            let mut result = db.sweep_ghost_anchors(dry_run)?;
+
+            // The sweep covers every row; a title is shown only to a caller who
+            // can read its entry.
+            let ctx = resolve_agent_context(false, true);
+            for entry in &mut result.affected_entries {
+                if !matches!(db.get(&entry.id, &ctx), Ok(Some(_))) {
+                    entry.title = "(title hidden)".to_string();
+                }
+            }
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
@@ -4182,6 +4284,47 @@ mod show_divert_tests {
         assert_eq!(written, content, "diverted file must hold the full content");
 
         let _ = std::fs::remove_file(&expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diverted_file_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let id = format!("kn-mode{}", std::process::id());
+        let path = std::env::temp_dir().join(format!("mx-memory-{id}.md"));
+        let content = "z".repeat(BASH_STDOUT_DIVERT_THRESHOLD + 1);
+
+        // Twice: a second show of the same entry replaces the first file.
+        for _ in 0..2 {
+            emit_show_output(&content, &id, false).expect("emit should succeed");
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diverted_write_does_not_follow_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        let id = format!("kn-link{}", std::process::id());
+        let path = std::env::temp_dir().join(format!("mx-memory-{id}.md"));
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let content = "z".repeat(BASH_STDOUT_DIVERT_THRESHOLD + 1);
+
+        emit_show_output(&content, &id, false).expect("emit should succeed");
+
+        let link = std::fs::symlink_metadata(&path).unwrap();
+        let victim_content = std::fs::read_to_string(&victim).unwrap();
+        let shown = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(victim_content, "untouched");
+        assert!(link.file_type().is_file(), "the link must be replaced");
+        assert_eq!(shown, content);
     }
 }
 

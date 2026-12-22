@@ -1229,7 +1229,7 @@ the category and generates a title from content).
   `--content-type`        `string`   Content type: `text`, `code`, `config`, `data`, `binary`. Default: `text`.
   `--private`             `flag`     Mark as private (only visible to owner). Shorthand for `--visibility private`.
   `--visibility`          `string`   Set visibility: `public` or `private`.
-  `--owner`               `string`   Explicit owner. Defaults to `source_agent` or `MX_CURRENT_AGENT` if private.
+  `--owner`               `string`   Explicit owner. Defaults to `source_agent` or `MX_CURRENT_AGENT` if private. A public fact (`--type`) defaults to `agent:<id>`.
   `--resonance`           `int`      Resonance level (1--10, or higher for transcendent).
   `--resonance-type`      `string`   Resonance type: `foundational`, `transformative`, `relational`, `operational`, `ephemeral`, `session`.
   `--wake-phrase`         `string`   Wake phrase for memory ritual verification.
@@ -1327,7 +1327,14 @@ line. There are no batch-wide field overrides except `--no-embed`. This
 design supports heterogeneous batches (facts, person nodes, summaries,
 blooms) in a single invocation --- which is the primary batch-write
 use-case. Per line, `allow_duplicate: true` mirrors `--allow-duplicate`
-on the single-add path -- see below.
+on the single-add path -- see below. A line whose `private` is not a
+boolean, or whose `visibility` is not `public` or `private`, fails.
+:::
+
+::: {.admonition .note}
+**NOTE:** A fact's id comes from its session and the first 60 characters
+of its text. A fact write that would replace a private entry with a public
+one, or with another owner's, is refused.
 :::
 
 ### Write-boundary deduplication {#dedup}
@@ -1658,7 +1665,8 @@ exploring.
 
 List recent ephemeral facts with decay. By default shows only ephemeral
 entries from the last 10 days. Use `--all-types` to surface all
-resonance types.
+resonance types. Private entries are shown only to their owner
+(`MX_CURRENT_AGENT`).
 
 ### Flags
 
@@ -2197,7 +2205,8 @@ have made the cut untagged.
 
 Fetch facts for the wake ritual. Returns entries with resonance \>= 3
 across all types, sorted by resonance (highest first). Designed as a
-data source for wake ritual presentation.
+data source for wake ritual presentation. Private entries are shown only
+to their owner (`MX_CURRENT_AGENT`).
 
 ### Flags
 
@@ -2566,7 +2575,8 @@ mx memory growth --json
 ## `mx memory open-threads`
 
 List open threads (`category:thread` entries with `state=\"open\"` or no
-state).
+state). Private threads are shown only to their owner
+(`MX_CURRENT_AGENT`).
 
 ### Flags
 
